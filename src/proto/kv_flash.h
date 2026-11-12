@@ -12,7 +12,7 @@
 
 // ============================================================================
 // The settings records (wbp::Storage: key -> bytes) in internal flash with quad-word ECC (port/qw_flash.h), for a chip
-// without NVS: the STM32H5. The ESP32 keeps them in NVS (app/link_arduino.h: NvsStorage).
+// without NVS: the STM32H5. The ESP32 keeps them in NVS (app/link_app.h: NvsStorage).
 //
 // The region is split into two halves. One is active: a 16-byte head ("WBKV", generation) and then records, one after the
 // other, each starting on a quad-word:

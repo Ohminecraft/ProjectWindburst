@@ -4,6 +4,8 @@
 
 #pragma once
 #include "../../config/fast_code.h"
+#include "../../port/platform.h"
+#include "../../port/clock.h"
 
 #include <stdint.h>
 #include <math.h>

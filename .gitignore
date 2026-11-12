@@ -14,3 +14,6 @@ build
 app/dist
 app/build
 todo.txt
+dependencies.lock
+managed_components/
+sdkconfig.rx_esp32_s3

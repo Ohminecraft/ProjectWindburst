@@ -5,25 +5,36 @@
 #pragma once
 #include "../../config/fast_code.h"
 
-#include <Arduino.h>
+#include <initializer_list>
+#include <stdint.h>
+#include <stdio.h>
+
+// ESP-IDF public drivers and system APIs
 #include "driver/rmt_tx.h"
 #include "driver/rmt_rx.h"
-#include "motor_hw.h"
-#include "dshot_direct.h"
-
 #include "driver/gptimer.h"
 #include "driver/gpio.h"
-#include "esp_private/rmt.h"            // rmt_get_channel_id()
 #include "esp_timer.h"
+#include "esp_err.h"
+#include "esp_attr.h"
+
+// ESP-IDF ROM APIs
+#include "esp_rom_gpio.h"
+#include "esp_rom_sys.h"               // esp_rom_delay_us()
+
+// ESP-IDF low-level / SoC-specific APIs used by this direct RMT backend
+#include "esp_private/rmt.h"            // rmt_get_channel_id(): private API; verify against the selected IDF version
 #include "hal/rmt_ll.h"
 #include "hal/gpio_ll.h"
 #include "soc/rmt_struct.h"
 #include "soc/gpio_struct.h"
-#include "soc/rmt_periph.h"             // rmt_periph_signals: the GPIO-matrix signal of every RMT channel
+#include "hal/rmt_periph.h"            // soc_rmt_signals[]
 #include "soc/gpio_periph.h"            // GPIO_PIN_MUX_REG
 #include "soc/io_mux_reg.h"             // PIN_INPUT_ENABLE / DISABLE
-#include "esp_rom_gpio.h"
-#include "rom/ets_sys.h"
+
+// Project interfaces
+#include "motor_hw.h"
+#include "dshot_direct.h"
 // The RMT symbol memory (8 channels x 48 words on the ESP32-S3: transmitters 0..3, receivers 4..7). The address comes from the
 // SDK's linker script; the SDK only declares it in a private header, so it is declared here under our own name.
 extern "C" { extern volatile uint32_t wb_rmt_mem[] __asm__("RMTMEM"); }
@@ -48,7 +59,11 @@ public:
     // where a receive channel's memory block and signal sit in the group: the S3 has 4 transmit-only channels and then 4
     // receive-only ones (receive channel r = block r + 4); the plain ESP32's 8 channels each do both (r = block r). (ESP-IDF
     // rmt_private.h, RMT_RX_CHANNEL_OFFSET_IN_GROUP)
-    static constexpr int kRxOffset = SOC_RMT_CHANNELS_PER_GROUP - SOC_RMT_RX_CANDIDATES_PER_GROUP;
+    #if defined(ARDUINO)
+        static constexpr int kRxOffset = SOC_RMT_CHANNELS_PER_GROUP - SOC_RMT_RX_CANDIDATES_PER_GROUP;
+    #else
+        static constexpr int kRxOffset = RMT_LL_GET(CHANS_PER_INST) - RMT_LL_GET(TX_CANDIDATES_PER_INST);
+    #endif
     typedef void (*AlarmFn)(void*);
 
     bool begin(const uint8_t* pins, int count, bool bidir, motor::Protocol proto, AlarmFn fn, void* arg, bool pullup = true) {
@@ -165,8 +180,13 @@ private:
             const int t = tx_id_[c];
             // cached in RAM: the flash tables cannot be read from the timer interrupt while the flash is busy
             iomux_[c] = GPIO_PIN_MUX_REG[pin_[c]];
-            tx_sig_[c] = (uint16_t)rmt_periph_signals.groups[0].channels[t].tx_sig;
-            rx_sig_[c] = bidir_ ? (uint16_t)rmt_periph_signals.groups[0].channels[rx_id_[c] + kRxOffset].rx_sig : 0;
+            #if defined(ARDUINO)
+                tx_sig_[c] = (uint16_t)rmt_periph_signals.groups[0].channels[t].tx_sig;
+                rx_sig_[c] = bidir_ ? (uint16_t)rmt_periph_signals.groups[0].channels[rx_id_[c] + kRxOffset].rx_sig : 0;
+            #else
+                tx_sig_[c] = (uint16_t)soc_rmt_signals[0].channels[t].tx_sig;
+                rx_sig_[c] = bidir_ ? (uint16_t)soc_rmt_signals[0].channels[rx_id_[c] + kRxOffset].rx_sig : 0;
+            #endif
             rmt_ll_enable_interrupt(&RMT, RMT_LL_EVENT_TX_MASK(t) | RMT_LL_EVENT_TX_ERROR(t), false);
             rmt_ll_tx_enable_loop(&RMT, t, false);
             rmt_ll_tx_fix_idle_level(&RMT, t, bidir_ ? 1 : 0, true);

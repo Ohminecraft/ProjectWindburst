@@ -5,9 +5,6 @@
 #pragma once
 #include "../config/fast_code.h"
 
-#include <Arduino.h>
-#include <Wire.h>
-#include <SPI.h>
 #include "../hal/acc_gyro/acc_gyro_base.h"
 #include "../hal/acc_gyro/imu_select.h"
 #include "../hal/led/ws2812.h"
@@ -20,6 +17,7 @@
 #include "../hal/gps/gps_base.h"
 #include "../hal/flow/flow_sensor.h"
 #include "../hal/msp_sensors.h"
+#include "../hal/flow/flow_uart_port.h"
 #include "../hal/servo/servo_out.h"
 #include "../hal/mag/mag_base.h"
 #include "../hal/rx/rx_base.h"
@@ -46,6 +44,14 @@
 #include "../port/platform.h"
 #include "../port/pin_names.h"
 #include "sysload.h"
+#include "../port/clock.h"
+#include "../port/uart.h"
+#if defined(ESP_PLATFORM)
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_system.h"
+#endif
 // the enums the settings select drivers by (cast straight from the schema)
 static_assert((int)wbp::RX_PROTOCOL_MSP == (int)rx::PROTO_MSP && (int)wbp::RX_PROTOCOL_SPEKTRUM1024 == (int)rx::PROTO_SPEKTRUM1024 && (int)wbp::RX_PROTOCOL_MAVLINK == (int)rx::PROTO_MAVLINK, "rx_protocol");
 static_assert((int)wbp::MAG_MODEL_MSP == (int)MagSensor::Model::MSP && (int)wbp::MAG_MODEL_RM3100 == (int)MagSensor::Model::RM3100, "mag_model");
@@ -60,9 +66,9 @@ static_assert((int)wbp::BARO_MODEL_MSP == (int)BaroSensor::Model::MSP && (int)wb
 //   FlightApp app;
 //   setup():  app.configure(settings);     // pins, sensor switches, alignment, calibration, PID, rates, modes, motors, GPS
 //             app.begin();                 // per-sensor result in app.status and in the boot report (app.report())
-//   board:    flight task -> app.flight_cycle(micros()) on every timer tick;  loop() -> app.slow_update() every millisecond
+//   board:    flight task -> app.flight_cycle(micros()) on every timer tick;  the sensor task -> app.slow_update() every millisecond
 //   PC:       app.run();                   // both from one thread: a cycle when it is due + the slower jobs
-//   another task: wbp::Server + app::LinkHost on app.link (see link_arduino.h)
+//   another task: wbp::Server + app::LinkHost on app.link (see link_app.h)
 //
 // Threading rule (sync.h): the control cycle runs in the flight task, everything else in the sensor thread; whatever the two
 // share (core, IMU, motors, telemetry) is touched only with the lock held, and nothing waits for a device while holding it.
@@ -91,6 +97,13 @@ public:
     port::SerialPort* uart0 = nullptr;                    // UART0, when the app's link does not use it (native USB): a third UART for the flow sensor
 #if WB_PLATFORM_STM32
     port::SerialPort* uart1 = nullptr; port::SerialPort* uart2 = nullptr;      // (main_stm32.cpp: the UART instance follows the pins)
+#elif defined(ESP_PLATFORM)
+    port::SerialPort* uart1 = &port::serial1;
+#if SOC_UART_HP_NUM > 2
+    port::SerialPort* uart2 = &port::serial2;
+#else
+    port::SerialPort* uart2 = nullptr;                    // (a chip with two UARTs)
+#endif
 #else
     port::SerialPort* uart1 = &Serial1; port::SerialPort* uart2 = &Serial2;
 #endif
@@ -196,7 +209,7 @@ public:
         cal_samples_ = hz > 8000.0f ? 8000 : (uint16_t)hz;                         // ~1 s of samples
         // (the gyro calibration itself waits for the ESCs: below, after the motor outputs are started)
         if (status.imu) { apply_alignment(); gyro_cal_wait_ = true; cal_kind_ = wbp::CAL_KIND_GYRO; }
-        {   char clk_txt[32] = "", rate_txt[64] = "";       // (SPI: the read clock, and "direct" when it is read past the Arduino library - bus_spi.h)
+        {   char clk_txt[32] = "", rate_txt[64] = "";       // (SPI: the read clock)
             if (imu_spi && status.imu) snprintf(clk_txt, sizeof(clk_txt), " (%.0f MHz%s)", (double)(imu.spiClockHz() / 1e6f), imu.spiDirect() ? " direct" : "");
             if (status.imu && (uint32_t)(hz + 0.5f) != (uint32_t)s.general.loop_hz)
                 snprintf(rate_txt, sizeof(rate_txt), " (setting %u Hz: the chip delivers %.0f Hz)", (unsigned)s.general.loop_hz, (double)imu.gyroRateHz());
@@ -730,11 +743,16 @@ public:
         if (mav_on_) mav_send(now_ms);                                                     // (outside the lock: the state was copied under it)
         if (osd_uart_) osd_send(now_ms);
         if (restart) {
+#if defined(ESP_PLATFORM)
+            vTaskDelay(pdMS_TO_TICKS(20));
+            esp_restart();
+#else
             delay(20);
 #if WB_PLATFORM_STM32
             NVIC_SystemReset();
 #else
             ESP.restart();
+#endif
 #endif
         }
     }
@@ -1848,7 +1866,7 @@ private:
     }
     bool can_gps_ = false, can_mag_ = false, can_baro_ = false, can_batt_ = false; uint32_t can_mark_[3] = {};
     // the MSP port (hal/msp_sensors.h) and what is on it
-    mspdev::Port msp_port_; ArduinoBytePort msp_bytes_;
+    mspdev::Port msp_port_; flow::UartBytePort msp_bytes_;
     bool msp_on_ = false, msp_gps_ = false, msp_mag_ = false, msp_baro_ = false, msp_rc_ = false; const char* msp_why_ = "";
     // An MSP port is opened when something is set to use it: a flow sensor, a GPS, a compass, a barometer or the receiver
     static bool msp_port_wanted(const wbp::Settings& s, bool external_rc) {

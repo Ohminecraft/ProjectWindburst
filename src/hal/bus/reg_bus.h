@@ -17,9 +17,13 @@
   #include <Arduino.h>
   inline void ag_delay_ms(uint32_t ms) { delay(ms); }
   inline void ag_delay_us(uint32_t us) { delayMicroseconds(us); }
+#elif defined(ESP_PLATFORM)
+  #include "../../port/clock.h"
+  inline void ag_delay_ms(uint32_t ms) { delay(ms); }
+  inline void ag_delay_us(uint32_t us) { delayMicroseconds(us); }
 #else
-  inline void ag_delay_ms(uint32_t) {}
-  inline void ag_delay_us(uint32_t) {}
+  inline void ag_delay_ms(uint32_t ms) { (void)ms; }
+  inline void ag_delay_us(uint32_t us) { (void)us; }
 #endif
 
 // Register-mapped bus. `reg` is always the plain register address: the SPI adapter adds the read flag (0x80),

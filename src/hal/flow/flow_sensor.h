@@ -4,14 +4,13 @@
 
 #pragma once
 
-#include <Arduino.h>
+#include "../../port/clock.h"
 #include "../../port/uart.h"
 #include "../../port/gpio.h"
-#include <SPI.h>
 #include "flow_driver.h"
 #include "pmw3901.h"
 #include "flow_msp.h"
-#include "../serial_block.h"
+#include "flow_uart_port.h"
 #include "../bus/bus_spi.h"
 #include "../range/range_driver.h"
 
@@ -24,40 +23,26 @@
 //   MSP       UART (pin flow_rx): MicoAir MTF-01 / MTF-02, Matek 3901-L0X. Carries its own lidar: rangeDriver() hands the
 //             distances to the RangeFinder.
 //
-//   flow.setType(...); flow.setSpiPins(...) / flow.setUart(Serial0, rx, tx, baud);
+//   flow.setType(...); flow.setSpiPins(...) / flow.setUart(&port::serial1, name, rx, tx, baud);
 //   if (!flow.begin()) report(flow.failReason());
 //   sensor thread:  if (flow.update(micros(), millis())) core.on_flow(...flow.reading()...);
 //                   health.flow_ok = flow.healthy(millis());
 // ============================================================================
-class ArduinoPixartPort : public flow::PixartPort {
+// The PMW3901 on its SPI bus. The chip puts pauses between the address and the data of one selection (pmw3901.h), so the chip select
+// is ours (SPIBus::SPISelect) and the bytes go one at a time (SPITransferByte), at 2 MHz, mode 3. The same class on every chip.
+class SpiPixartPort : public flow::PixartPort {
 public:
     bool begin(uint8_t cs, uint8_t sck, uint8_t miso, uint8_t mosi) {
-        cs_ = cs; pinMode(port::apin(cs_), OUTPUT); digitalWrite(port::apin(cs_), HIGH);
-#if WB_PLATFORM_STM32
-        void* inst = pinmap_peripheral((PinName)sck, PinMap_SPI_SCLK);           // the three pins: one SPI instance
-        if (!inst || inst != pinmap_peripheral((PinName)miso, PinMap_SPI_MISO) || inst != pinmap_peripheral((PinName)mosi, PinMap_SPI_MOSI)) return false;
-        spi_.setSCLK((PinName)sck); spi_.setMISO((PinName)miso); spi_.setMOSI((PinName)mosi); spi_.begin();
-        return true;
-#else
-        return spi_.begin((int8_t)sck, (int8_t)miso, (int8_t)mosi, (int8_t)-1);
-#endif
+        SPIBus_config_t c{};
+        c.ioCsGpio = cs; c.ioSckGpio = sck; c.ioSdoGpio = miso; c.ioSdiGpio = mosi;      // (the three pins: one SPI instance - checked by SPIInit on an STM32)
+        c.bus_clock_slow_hz = c.bus_clock_fast_hz = 2000000;
+        return spi_.SPIInit(c);
     }
-    void select(bool on) override {
-        if (on) { spi_.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE3)); digitalWrite(port::apin(cs_), LOW); }
-        else { digitalWrite(port::apin(cs_), HIGH); spi_.endTransaction(); }
-    }
-    uint8_t transfer(uint8_t v) override { return spi_.transfer(v); }
+    void select(bool on) override { spi_.SPISelect(on); }
+    uint8_t transfer(uint8_t v) override { return spi_.SPITransferByte(v); }
     void delay_us(uint32_t us) override { if (us >= 1000) delay(us / 1000); else delayMicroseconds(us); }      // (long pauses let other tasks run)
 private:
-    SPIClass spi_{(int)SPI_DEVICE_1}; uint8_t cs_ = 255;
-};
-
-class ArduinoBytePort : public flow::BytePort {
-public:
-    void attach(port::SerialPort& s) { s_ = &s; in_.clear(); }
-    int read() override { return s_ ? in_.get(*s_) : -1; }                 // (in blocks: serial_block.h)
-private:
-    port::SerialPort* s_ = nullptr; SerialBlock<64> in_;
+    SPIBus spi_{SPI_DEVICE_1};
 };
 
 // The lidar inside an MSP flow sensor, as a range driver.
@@ -143,8 +128,8 @@ public:
     RangeDriver* rangeDriver() { return msp_active_ ? &range_ : nullptr; }
 
 private:
-    ArduinoPixartPort pix_port_; flow::Pmw3901 pmw_{pix_port_};
-    ArduinoBytePort byte_port_; flow::MspFlow msp_{&byte_port_};
+    SpiPixartPort pix_port_; flow::Pmw3901 pmw_{pix_port_};
+    flow::UartBytePort byte_port_; flow::MspFlow msp_{&byte_port_};
     FlowRangeDriver range_;
     flow::Driver* drv_ = nullptr; flow::Reading reading_;
     port::SerialPort* uart_ = nullptr; const char* uart_name_ = ""; const char* fail_ = "";

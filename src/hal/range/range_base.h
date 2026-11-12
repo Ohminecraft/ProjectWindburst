@@ -47,8 +47,8 @@ public:
             own_.I2CInit(c);
             bus = &own_;
         }
-        TwoWire& w = *bus->I2CGetWire();
-        (void)w;
+        wire_.attach(*bus);
+        Vl53Wire& w = wire_;
 #ifdef WB_HAS_VL53L1X
         if (model_ != Model::VL53L0X) { l1x_.bind(w, (Vl53l1xRange::Mode)l1x_mode_); if (l1x_.init()) drv_ = &l1x_; }
 #endif
@@ -56,11 +56,7 @@ public:
         if (!drv_ && model_ != Model::VL53L1X) { l0x_.bind(w); if (l0x_.init()) drv_ = &l0x_; }
 #endif
         if (!drv_) {
-#if !defined(WB_HAS_VL53L1X) && !defined(WB_HAS_VL53L0X)
-            fail_ = "VL53 libraries missing: add pololu/VL53L0X and pololu/VL53L1X to lib_deps";
-#else
             fail_ = "no VL53L1X / VL53L0X answered on I2C 0x29 (check wiring, 2.8 V supply, XSHUT)";
-#endif
             return false;
         }
         height_.begin(drv_->min_range_m(), drv_->max_range_m());
@@ -102,6 +98,7 @@ private:
 #endif
     I2CBus* shared_ = nullptr;
     I2CBus own_{I2C_DEVICE_1};
+    Vl53Wire wire_;                                                    // (the libraries keep a pointer to it)
     HardwareConfig hw_;
     RangeDriver* drv_ = nullptr;
     RangeHeight height_;

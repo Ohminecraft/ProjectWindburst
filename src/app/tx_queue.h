@@ -33,7 +33,7 @@ struct RawPort {
     virtual size_t put(const uint8_t* d, size_t n) = 0;      // n <= room(); returns what was taken
 };
 
-// A port that has reported no room for `after_ms` is offered one byte anyway (USB Serial/JTAG, link_arduino.h: only a write
+// A port that has reported no room for `after_ms` is offered one byte anyway (USB Serial/JTAG, link_apph: only a write
 // re-arms the interrupt that empties its ring). The byte is the next one of the queue: taken or not, nothing is lost or doubled.
 struct StallKick {
     uint32_t after_ms = 0, since_ms = 0, kicks = 0;        // after_ms 0 = never

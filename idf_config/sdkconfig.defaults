@@ -1,0 +1,63 @@
+# Windburst RX (ESP32-S3), ESP-IDF 6.1: what differs from the fresh sdkconfig, taken from the old tuned config
+# (sdkconfig_rx_esp32_s3.modified), plus the settings main.cpp / link_app.h rely on.
+# Rule: a value already in sdkconfig.<env> wins over this file. After changing a line here, delete sdkconfig.<env>
+# (keep a backup) and build, so that it is generated again from this file.
+# ---------------------------------------------------------------- compiler, flash, CPU
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_BOOTLOADER_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+# the old config required chip revision >= 0.2 (a v0.1 chip will not boot this image); remove the line if you have older chips
+CONFIG_ESP32S3_REV_MIN_2=y
+
+# ---------------------------------------------------------------- FreeRTOS / main task (main.cpp: app_main on core 1, vTaskDelay(1) = 1 ms)
+CONFIG_FREERTOS_HZ=1000
+CONFIG_FREERTOS_IN_IRAM=y
+# CONFIG_FREERTOS_INTERRUPT_BACKTRACE is not set
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# ---------------------------------------------------------------- console and brown-out
+# the console must not sit on the port of the app link (UART0 / USB): link_app.h installs its own driver there
+CONFIG_ESP_CONSOLE_NONE=y
+# JTAG link variant (-DWB_LINK_USB_JTAG=1): also switch off the secondary console on the same port
+# CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# CONFIG_ESP_BROWNOUT_DET is not set
+
+# ---------------------------------------------------------------- functions / ISRs kept in IRAM (the flight loop must not wait for flash)
+CONFIG_GPIO_CTRL_FUNC_IN_IRAM=y
+CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
+CONFIG_LEDC_CTRL_FUNC_IN_IRAM=y
+CONFIG_RINGBUF_IN_IRAM=y
+CONFIG_UART_ISR_IN_IRAM=y
+CONFIG_RMT_RECV_FUNC_IN_IRAM=y
+CONFIG_TWAI_ISR_IN_IRAM=y
+CONFIG_TWAI_IO_FUNC_IN_IRAM=y
+# CONFIG_RMT_ENCODER_FUNC_IN_IRAM is not set
+# CONFIG_MCPWM_ISR_HANDLER_IN_IRAM is not set
+# if the IMU is read with the IDF SPI driver (needs FREERTOS_IN_IRAM above):
+CONFIG_SPI_MASTER_IN_IRAM=y
+
+# ---------------------------------------------------------------- new in this review
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+# CONFIG_LOG_DYNAMIC_LEVEL_CONTROL is not set
+# only when src/ has a partitions.csv with the "wblog" (or "spiffs") partition and the flash size is right:
+# CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# ---------------------------------------------------------------- USB OTG variant (rx_s3_otg, WB_USB_OTG=1): component espressif/esp_tinyusb
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_CDC_RX_BUFSIZE=2048
+
+# ---------------------------------------------------------------- optional: no network in the firmware (the old config had lwip off, the fresh one has it on)
+CONFIG_LWIP_ENABLE=y
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_REMOTE_ENABLED is not set
+# CONFIG_ESP_TLS_USING_MBEDTLS is not set
+# CONFIG_ESP_WIFI_ENABLED is not set
+# CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS is not set

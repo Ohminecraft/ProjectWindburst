@@ -12,7 +12,6 @@
 // Everything else (vTaskDelay, mutexes, task notifications) is the same API on both.
 // ============================================================================
 #if WB_PLATFORM_ESP32
-#include <Arduino.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -51,7 +50,7 @@ inline int core_id() {
 
 [[noreturn]] inline void restart() {
 #if WB_PLATFORM_ESP32
-    ESP.restart();
+    esp_restart();
 #else
     NVIC_SystemReset();
 #endif

@@ -12,7 +12,7 @@ src/config/fast_code.h       WB_FAST = IRAM_ATTR cho mã của chu kỳ điều 
 src/app/telemetry.h          app::Telemetry (đơn vị kỹ thuật) → struct trên dây (scale, bão hòa, NaN→0)      [portable]
 src/app/exchange.h           cầu nối duy nhất giữa vòng bay và task link (seqlock + hộp thư 1 yêu cầu)      [portable]
 src/app/link_host.h          wbp::Host cho task link + check_request() cho vòng bay                          [portable]
-src/app/link_arduino.h       SerialTransport, NvsStorage (Preferences), LinkTask (FreeRTOS, core 0), EspEscPort (ESC passthrough)
+src/app/link_app.h           SerialTransport, NvsStorage (Preferences), LinkTask (FreeRTOS, core 0), EspEscPort (ESC passthrough)
 src/app/msp_bridge.h         MSP vừa đủ cho công cụ ESC (BLHeliSuite32 ...) trên cùng cổng với WBP          [portable]
 src/hal/motor/esc4way.h      giao diện 4-way + bootloader BLHeli trên dây motor (docs/ESC_PASSTHROUGH.md)     [portable]
 src/proto/*                  khung WBP, server, lưu settings, settings → cấu hình (xem docs/PROTOCOL.md)       [portable]

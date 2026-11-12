@@ -208,7 +208,7 @@ private:
             p[n++] = 26; p[n++] = 12; p[n++] = 0; if (!vtx_port_) pstr(p, n, "2026.12.0"); return true;
         case BOARD_INFO:
             memcpy(p, WB_MCU_BOARD_INFO, 4); n = 4; u16(p, n, 0); p[n++] = 0; p[n++] = 0;   // identifier, hardware revision, "FC", capabilities
-            pstr(p, n, in.target); pstr(p, n, "IN-DEV"); pstr(p, n, "WINDBURST");              // target (the chip), board, manufacturer
+            pstr(p, n, in.target); pstr(p, n, "CUSTOM"); pstr(p, n, "WINDBURST");              // target (the chip), board, manufacturer
             memset(p + n, 0, 32); n += 32;                                                // signature
             p[n++] = 0xFF; p[n++] = 0;                                                     // MCU type (by name), configuration state
             u16(p, n, in.gyro_hz);                                                         // 1.43: the gyro's rate

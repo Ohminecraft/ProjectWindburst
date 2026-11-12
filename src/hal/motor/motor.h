@@ -5,7 +5,6 @@
 #pragma once
 #include "../../config/fast_code.h"
 
-#include <Arduino.h>
 #include "motor_output.h"
 #include "../../port/platform.h"
 #if defined(ESP32)
@@ -45,14 +44,14 @@ public:
     void setCanNode(dcan::Node* n) { can_.set_node(n); }
 
     bool begin(float dt_s) {
+        const motor::MotorConfig& c = mgr_.cfg;
         uint8_t pins[8];
         hw_cfg_.getMotorPins(pins);
         for (int i = 0; i < 8; i++) { 
             if (pins_[i] != GPIO_UNUSED) pins[i] = pins_[i]; 
-            else if (pins[i] == GPIO_UNUSED) { ok_ = false; return false; }      // a motor pin is missing
+            else if (pins[i] == GPIO_UNUSED && c.count > i) { ok_ = false; return false; }      // a motor pin is missing
         }
         for (int i = 0; i < 8; i++) used_[i] = pins[i];
-        const motor::MotorConfig& c = mgr_.cfg;
         mgr_.begin(dt_s);
         hw_ = motor::is_can(c.protocol) ? static_cast<MotorHw*>(&can_) : motor::is_dshot(c.protocol) ? static_cast<MotorHw*>(&dshot_) : static_cast<MotorHw*>(&pulse_);
         can_.set_loop_hz(dt_s > 0 ? 1.0f / dt_s : 1000.0f);

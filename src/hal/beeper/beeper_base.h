@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <Arduino.h>
 #include "../../port/pwm.h"
 #include "../../port/gpio.h"
 #include "beeper_core.h"
@@ -44,7 +43,7 @@ public:
         if (type_ == PASSIVE) {
             if (!port::pwm_attach(pin_, freq_, kBits)) { fail_ = WB_PLATFORM_STM32 ? "buzzer tone: the pin has no timer channel, or its timer runs at another rate (motors / servos)" : "no free PWM channel for the buzzer tone (the motor outputs use them)"; return false; }
             attached_pwm_ = true;
-        } else pinMode(port::apin(pin_), OUTPUT);
+        } else gpio_ll_output_enable(&GPIO, port::apin(pin_));
         ok_ = true;
         drive(false);
         return true;
@@ -64,7 +63,7 @@ private:
             uint32_t duty = on ? (full * volume_) / 200u : 0u;                 // 100 % volume = 50 % duty
             if (inverted_) duty = full - duty;
             port::pwm_write(pin_, duty);
-        } else digitalWrite(port::apin(pin_), (on != inverted_) ? HIGH : LOW);
+        } else gpio_ll_set_level(&GPIO, port::apin(pin_), (on != inverted_) ? 1 : 0);
     }
     HardwareConfig hw_;
     Type type_ = ACTIVE; bool inverted_ = false; uint16_t freq_ = 2700; uint8_t volume_ = 100;

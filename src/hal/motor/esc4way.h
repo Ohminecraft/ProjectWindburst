@@ -294,7 +294,7 @@ private:
     }
     // One byte out: an idle (high) bit first, the start bit, 8 data bits LSB first, the stop bit (not waited for: the next byte's
     // leading idle bit, or the turn-around, completes it)
-    void putc(uint8_t v) {
+    void putcharacter(uint8_t v) {
         uint16_t bits = (uint16_t)((uint16_t)v << 2) | 1u | (1u << 10);
         p_.lock();
         uint32_t t = p_.micros();
@@ -309,8 +309,8 @@ private:
     void send(const uint8_t* d, size_t n) {
         p_.esc_output(esc_);
         uint16_t crc = 0;
-        for (size_t i = 0; i < n; i++) { putc(d[i]); crc = crc_bl(crc, d[i]); }
-        if (connected()) { putc((uint8_t)crc); putc((uint8_t)(crc >> 8)); }
+        for (size_t i = 0; i < n; i++) { putcharacter(d[i]); crc = crc_bl(crc, d[i]); }
+        if (connected()) { putcharacter((uint8_t)crc); putcharacter((uint8_t)(crc >> 8)); }
         p_.esc_input(esc_);                                                // (at once, as Betaflight does: the pull-up holds the stop bit, the ESC may answer right after it)
     }
     // n data bytes (+ CRC + ACK once connected, + ACK only before). true when the ACK says success and the CRC fits.

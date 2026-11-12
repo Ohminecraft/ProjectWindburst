@@ -77,7 +77,7 @@ public:
 
     bool armed() override { x_.snapshot(tel_); return tel_.armed; }
     void on_frame() override { x_.link_touch(now_()); }
-    // the transmit queue and the USB kick counter (link_arduino.h), for the link stream; either may be null
+    // the transmit queue and the USB kick counter (link_app.h), for the link stream; either may be null
     void set_port(const QueuedTransport* tx, const volatile uint32_t* kicks) { tx_ = tx; kicks_ = kicks; }
     // a number that differs from one start to the next (esp_random() on the board): the app tells a restart by it
     void set_boot_id(uint32_t id) { boot_id_ = id; }

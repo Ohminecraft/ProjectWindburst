@@ -5,9 +5,6 @@
 #pragma once
 
 #include <stdint.h>
-#if defined(ARDUINO)
-#include <Arduino.h>
-#endif
 
 // ============================================================================
 // What the app shows as "CPU" and "RAM".
@@ -67,6 +64,25 @@ inline Memory memory() {
 #endif
     return m;
 }
+#elif defined(ESP_PLATFORM)
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+inline Memory memory() {
+    Memory m;
+    m.heap_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+    m.heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    #if defined(CONFIG_SPIRAM)
+    m.psram_total = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    m.psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    #else
+    m.psram_total = 0;
+    m.psram_free = 0;
+    #endif
+;
+#if defined(CONFIG_SPIRAM_MODE_OCT)
+    m.psram_octal = m.psram_total != 0;
 #endif
-
+    return m;
+}
+#endif
 } // namespace sys

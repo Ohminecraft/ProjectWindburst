@@ -4,40 +4,30 @@
 
 #pragma once
 
-#include <Arduino.h>
-#include <Wire.h>
 #include "range_driver.h"
 
 // ============================================================================
-// VL53L1X / VL53L0X drivers = thin, NON-BLOCKING adapters on Pololu's MIT-licensed Arduino libraries.
+// VL53L1X / VL53L0X drivers = thin, NON-BLOCKING adapters on Pololu's MIT-licensed libraries (vl53/, VL53L0X 1.3.1, VL53L1X 1.3.1 -
+// copies of the sources with the Arduino Wire replaced by Vl53Wire, see vl53/vl53_wire.h; the licences are in vl53/).
 //
 // Why a library and not a hand-written register driver (like the IMU / baro): these ST chips need a proprietary bring-up (factory SPAD
 // calibration read from NVM, reference calibration, a long tuning-register load, 16-bit register addressing for the L1X) that ST only
 // publishes as compiled API code. A from-memory re-implementation that silently reports plausible-but-wrong distances would be far worse
-// for an altitude loop than a missing sensor. Pololu's libraries are that validated sequence (VL53L0X 1.3.1, VL53L1X 1.3.1).
-//
-// platformio.ini:   lib_deps = pololu/VL53L0X@^1.3.1
-//                              pololu/VL53L1X@^1.3.1
-// If a library is absent the matching driver compiles to "library missing" and init() returns false - nothing else breaks.
+// for an altitude loop than a missing sensor. Pololu's libraries are that validated sequence.
 // ============================================================================
-#if defined(__has_include)
-  #if __has_include(<VL53L1X.h>)
-    #include <VL53L1X.h>
-    #define WB_HAS_VL53L1X 1
-  #endif
-  #if __has_include(<VL53L0X.h>)
-    #include <VL53L0X.h>
-    #define WB_HAS_VL53L0X 1
-  #endif
-#endif
+#include "vl53/vl53_wire.h"
+#include "vl53/VL53L1X.h"
+#include "vl53/VL53L0X.h"
+#define WB_HAS_VL53L1X 1
+#define WB_HAS_VL53L0X 1
 
 #ifdef WB_HAS_VL53L1X
 class Vl53l1xRange : public RangeDriver {
 public:
     enum Mode : uint8_t { SHORT_MODE, MEDIUM_MODE, LONG_MODE };
     Vl53l1xRange() = default;
-    Vl53l1xRange(TwoWire& wire, Mode mode = LONG_MODE, uint16_t budget_ms = 33) : wire_(&wire), mode_(mode), budget_ms_(budget_ms) {}
-    void bind(TwoWire& wire, Mode mode, uint16_t budget_ms = 33) { wire_ = &wire; mode_ = mode; budget_ms_ = budget_ms; }
+    Vl53l1xRange(Vl53Wire& wire, Mode mode = LONG_MODE, uint16_t budget_ms = 33) : wire_(&wire), mode_(mode), budget_ms_(budget_ms) {}
+    void bind(Vl53Wire& wire, Mode mode, uint16_t budget_ms = 33) { wire_ = &wire; mode_ = mode; budget_ms_ = budget_ms; }
     const char* name() const override { return "VL53L1X"; }
 
     bool init() override {
@@ -74,7 +64,7 @@ public:
     float nominal_rate_hz() const override { return 1000.0f / budget_ms_; }
     bool healthy() const override { return ok_ && errors_ < 10; }
 private:
-    TwoWire* wire_ = nullptr; Mode mode_ = LONG_MODE; uint16_t budget_ms_ = 33; VL53L1X s_; bool ok_ = false; uint8_t errors_ = 0;
+    Vl53Wire* wire_ = nullptr; Mode mode_ = LONG_MODE; uint16_t budget_ms_ = 33; VL53L1X s_; bool ok_ = false; uint8_t errors_ = 0;
 };
 #endif
 
@@ -82,8 +72,8 @@ private:
 class Vl53l0xRange : public RangeDriver {
 public:
     Vl53l0xRange() = default;
-    explicit Vl53l0xRange(TwoWire& wire, uint16_t budget_ms = 33) : wire_(&wire), budget_ms_(budget_ms) {}
-    void bind(TwoWire& wire, uint16_t budget_ms = 33) { wire_ = &wire; budget_ms_ = budget_ms; }
+    explicit Vl53l0xRange(Vl53Wire& wire, uint16_t budget_ms = 33) : wire_(&wire), budget_ms_(budget_ms) {}
+    void bind(Vl53Wire& wire, uint16_t budget_ms = 33) { wire_ = &wire; budget_ms_ = budget_ms; }
     const char* name() const override { return "VL53L0X"; }
 
     bool init() override {
@@ -114,6 +104,6 @@ public:
     float nominal_rate_hz() const override { return 1000.0f / budget_ms_; }
     bool healthy() const override { return ok_; }
 private:
-    TwoWire* wire_ = nullptr; uint16_t budget_ms_ = 33; VL53L0X s_; bool ok_ = false; uint8_t errors_ = 0;
+    Vl53Wire* wire_ = nullptr; uint16_t budget_ms_ = 33; VL53L0X s_; bool ok_ = false; uint8_t errors_ = 0;
 };
 #endif

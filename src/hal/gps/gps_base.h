@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <Arduino.h>
 #include "../../port/uart.h"
 #include "gps_engine.h"
 #include "../serial_block.h"

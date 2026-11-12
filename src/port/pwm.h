@@ -4,7 +4,9 @@
 
 #pragma once
 #include "platform.h"
-#include <Arduino.h>
+#if defined(ARDUINO)
+    #include <Arduino.h>
+#endif
 #if WB_PLATFORM_STM32
 #include "pinmap.h"
 #include "HardwareTimer.h"
@@ -15,6 +17,7 @@
 #include "soc/gpio_sig_map.h"
 #include "soc/soc_caps.h"
 #include "esp_rom_gpio.h"
+#include "esp_private/periph_ctrl.h"
 #endif
 
 // ============================================================================
@@ -55,9 +58,10 @@ inline int find(uint8_t pin) { for (int c = 0; c < kChannels; c++) if (chan_pin(
 inline void ledc_init() {
     static bool done = false;
     if (done) return;
-    int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));     // (the ll macros expect it: one-time start-up, nothing else uses the LEDC)
-    ledc_ll_enable_bus_clock(true);
-    ledc_ll_enable_reset_reg(false);
+    PERIPH_RCC_ATOMIC() {
+        ledc_ll_enable_bus_clock(0, true);
+        ledc_ll_reset_register(0);
+    }
     ledc_ll_set_slow_clk_sel(&LEDC, LEDC_SLOW_CLK_APB);       // without a source the low-speed timers do not count at all
     done = true;
 }

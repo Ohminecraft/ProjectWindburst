@@ -12,7 +12,7 @@ src/config/fast_code.h       WB_FAST = IRAM_ATTR for control-cycle code (docs/HA
 src/app/telemetry.h          app::Telemetry (engineering units) → wire struct (scale, saturation, NaN→0)      [portable]
 src/app/exchange.h           the only bridge between the flight loop and the link task (seqlock + 1-request mailbox)      [portable]
 src/app/link_host.h          wbp::Host for the link task + check_request() for the flight loop                          [portable]
-src/app/link_arduino.h       SerialTransport, NvsStorage (Preferences), LinkTask (FreeRTOS, core 0), EspEscPort (ESC passthrough)
+src/app/link_app.h           SerialTransport, NvsStorage (Preferences), LinkTask (FreeRTOS, core 0), EspEscPort (ESC passthrough)
 src/app/msp_bridge.h         just enough MSP for ESC tools (BLHeliSuite32 ...) on the same port as WBP          [portable]
 src/hal/motor/esc4way.h      4-way interface + BLHeli bootloader on the motor wire (docs/ESC_PASSTHROUGH.md)     [portable]
 src/proto/*                  WBP framing, server, settings storage, settings → configuration (see docs/PROTOCOL.md)       [portable]

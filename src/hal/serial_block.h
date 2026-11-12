@@ -4,15 +4,16 @@
 
 #pragma once
 
-#include <Arduino.h>
+#include <stddef.h>
+#include <stdint.h>
 #include "../port/uart.h"
 
 // ============================================================================
-// Bytes from a HardwareSerial in blocks. On Arduino-ESP32 3.x every read() of ONE byte takes the port's mutex, then the
-// driver's, walks the ring buffer and checks it for overflow (and available() takes the mutex again): several microseconds of
-// flash code per byte. A CRSF receiver at 500 Hz is 13 000 bytes a second - read one by one that is a good part of what the
-// sensor thread has, the driver's buffer fills up, the sticks arrive late and bytes are lost (what the Receiver tab showed as
-// "UART buffer overflows"). read(buf, n) costs the same once for the whole block.
+// Bytes from a serial port in blocks. Every uart_read_bytes() of the IDF driver takes the driver's lock and walks its ring buffer
+// (and available() asks it again): read one byte at a time, that is some microseconds per byte. A CRSF receiver at 500 Hz is
+// 13 000 bytes a second - read one by one that is a good part of what the sensor thread has, the driver's buffer fills up, the
+// sticks arrive late and bytes are lost (what the Receiver tab showed as "UART buffer overflows"). read(buf, n) costs the same
+// once for the whole block.
 //   SerialBlock<64> in; ... int c = in.get(serial);   // -1 = nothing
 // ============================================================================
 template <size_t N> class SerialBlock {

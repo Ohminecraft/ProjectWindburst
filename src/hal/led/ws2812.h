@@ -89,7 +89,7 @@ inline int timer_rows_read(const uint32_t* rows, int k, uint32_t period, app::Rg
 
 } // namespace led
 
-#if defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO) && WB_PLATFORM_ESP32
 #include <SPI.h>
 #include "../bus/bus_spi.h"
 namespace led {
@@ -118,7 +118,51 @@ private:
 using Strip = SpiStrip;
 }
 #define WB_HAS_LED_STRIP 1
-#elif defined(ARDUINO_ARCH_STM32)
+#elif defined(ESP_PLATFORM) && WB_PLATFORM_ESP32
+#include "driver/spi_master.h"
+ 
+namespace led {
+// The IDF SPI master with DMA on the second host (SPI3_HOST = SPI_DEVICE_1). Only MOSI is routed (a WS2812 strip has no clock: the
+// bits are timed by the SPI clock, 4 SPI bits per strip bit); sclk_io_num = -1 is allowed by the driver, so there is no clock pin to
+// fail on. The whole frame goes out as ONE transaction (DMA): a pause of 50 us inside it would latch the strip half way. After
+// it MOSI stays low (the trailing latch bytes are zeros), which is what the strip waits for.
+class SpiStrip {
+public:
+    bool begin(uint8_t pin) {
+        if (dev_) return true;
+        spi_bus_config_t bc = {};
+        bc.mosi_io_num = pin; bc.miso_io_num = -1; bc.sclk_io_num = -1;
+        bc.quadwp_io_num = -1; bc.quadhd_io_num = -1;
+        bc.data4_io_num = -1; bc.data5_io_num = -1; bc.data6_io_num = -1; bc.data7_io_num = -1;
+        bc.max_transfer_sz = (int)sizeof(buf_);
+        if (spi_bus_initialize(kHost, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { why_ = "the second SPI bus did not start"; return false; }
+        spi_device_interface_config_t dc = {};
+        dc.mode = 0; dc.clock_speed_hz = (int)kSpiHz; dc.spics_io_num = -1; dc.queue_size = 1;
+        if (spi_bus_add_device(kHost, &dc, &dev_) != ESP_OK) { dev_ = nullptr; spi_bus_free(kHost); why_ = "the LED pin could not be routed to the SPI bus"; return false; }
+        return true;
+    }
+    void end() {
+        if (!dev_) return;
+        spi_bus_remove_device(dev_); dev_ = nullptr; spi_bus_free(kHost);
+    }
+    void show(const app::Rgb* c, int n) {
+        if (!dev_ || n <= 0) return;
+        const size_t k = encode(c, n, buf_, sizeof(buf_)); if (!k) return;
+        spi_transaction_t t = {};
+        t.length = k * 8;                                    // bits
+        t.tx_buffer = buf_;
+        spi_device_polling_transmit(dev_, &t);               // (about 1 ms for 32 LEDs; the flight task preempts it)
+    }
+    const char* why() const { return why_; }
+private:
+    static constexpr spi_host_device_t kHost = SPI3_HOST;    // SPI_DEVICE_1 (bus_spi.h)
+    spi_device_handle_t dev_ = nullptr; const char* why_ = nullptr;
+    alignas(4) uint8_t buf_[32 * 12 + kLatchBytes];          // (word aligned and in internal RAM: DMA reads it directly)
+};
+using Strip = SpiStrip;
+}
+#define WB_HAS_LED_STRIP 1
+#elif defined(ARDUINO) && WB_PLATFORM_STM32
 #include "../../port/stm32/ws2812_stm32.h"
 #define WB_HAS_LED_STRIP 1
 #else

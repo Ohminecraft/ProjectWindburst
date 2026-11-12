@@ -23,11 +23,12 @@
 // A marked function only helps if what it calls is in RAM as well: small helpers are inlined by the compiler, the larger ones
 // carry the mark themselves. Library code (libm, the SPI driver of the Arduino core) stays in flash.
 // ============================================================================
-#if (defined(ARDUINO_ARCH_ESP32) || defined(ARDUINO_ARCH_STM32)) && !defined(WB_FAST_CODE)
+#if (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM) || \
+     defined(ARDUINO_ARCH_STM32)) && !defined(WB_FAST_CODE)
 #define WB_FAST_CODE 1
 #endif
 
-#if defined(ARDUINO_ARCH_ESP32) && WB_FAST_CODE
+#if WB_FAST_CODE && (defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM))
 #include <esp_attr.h>
 #define WB_FAST IRAM_ATTR
 #elif defined(ARDUINO_ARCH_STM32) && WB_FAST_CODE && defined(WB_FAST_SECTION)

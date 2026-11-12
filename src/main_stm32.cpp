@@ -28,7 +28,7 @@
 #include "port/chip.h"
 #include "app/flight_app.h"
 #include "port/stm32/flight_task_stm32.h"
-#include "app/link_arduino.h"
+#include "app/link_app.h"
 #include "proto/kv_flash.h"
 #include "blackbox/bb_qword.h"
 #include "blackbox/bb_header.h"

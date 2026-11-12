@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <Arduino.h>
 #include "../../port/pwm.h"
 #include "servo_source.h"
 

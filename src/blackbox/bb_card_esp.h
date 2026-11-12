@@ -4,26 +4,45 @@
 
 #pragma once
 
-#include <Arduino.h>
-#include <FS.h>
-#include <SPI.h>
-#include <SD.h>
-#include <SD_MMC.h>          // unconditional: PlatformIO's library finder does not know SOC_* macros; the header guards itself on chips without SDMMC
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_heap_caps.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+#include "driver/gpio.h"
+#include "driver/spi_common.h"
+#include "driver/sdspi_host.h"
+#include "soc/soc_caps.h"
+#if SOC_SDMMC_HOST_SUPPORTED
+#include "driver/sdmmc_host.h"
+#endif
+#if CONFIG_SPIRAM
+#include "esp_psram.h"
+#endif
 #include "bb_card.h"
+#include "../port/clock.h"
 #include "../config/hardware_config.h"
-#include "../hal/bus/bus_spi.h"
 
 // ============================================================================
-// The SD card on the ESP32 (Arduino SD / SD_MMC libraries = ESP-IDF FatFs), as the bb::FileStore the flight log writes to.
+// The SD card on the ESP32 (ESP-IDF FatFs over the VFS: sdspi / sdmmc host + esp_vfs_fat), as the bb::FileStore the flight log
+// writes to. Files are used through stdio (fopen / fwrite / fsync) on the mount point.
 //
 //   SPI mode    4 wires: CS, SCK, MOSI (card DI), MISO (card DO). Works with every card socket / breakout.
-//               Uses the SECOND general-purpose SPI bus (the first one belongs to the IMU): the card never shares wires with the gyro.
+//               Uses the SECOND general-purpose SPI bus (SPI3_HOST; the first one belongs to the IMU), started here with DMA: the card
+//               never shares wires with the gyro. A PMW3901 on that bus (flow_sensor.h) refuses to start while the card is on it.
 //   SDMMC 1-bit 3 wires: CLK, CMD, D0 (the same three card pads as SCK, DI, DO). Faster and does not busy-wait.
 //               The card needs pull-ups (10k to 3.3 V) on CMD and D0, and its DAT3 / CS pad held HIGH. ESP32-S3 / ESP32 only.
 //
 // Pins: HardwareConfig::getSdCardPins() (app: Pins tab, sd_cs / sd_clk / sd_cmd / sd_d0).
-// Files: FAT16 / FAT32 (the Arduino-ESP32 build of FatFs has no exFAT: a 64 GB+ card must be re-formatted as FAT32), directory /wblog,
-// long file names.
+// Files: FAT16 / FAT32 (a 64 GB+ card must be formatted as FAT32), directory /wblog, long file names (CONFIG_FATFS_LFN_HEAP).
+// Needs the components fatfs, sdmmc, esp_driver_sdspi, esp_driver_sdmmc and esp_driver_spi.
 //
 // SdCardTask is the writer task (see bb_card.h): core 0, lowest application priority, calls CardLog::work().
 // ============================================================================
@@ -36,102 +55,134 @@ public:
         unmount();
         uint8_t pin[4]; hw_.getSdCardPins(pin);
         if (pin[1] == GPIO_UNUSED || pin[2] == GPIO_UNUSED || pin[3] == GPIO_UNUSED) { why_ = "SD card pins not set (app: Pins tab, sd_clk / sd_cmd / sd_d0)"; return false; }
+        esp_vfs_fat_mount_config_t mc = {};
+        mc.format_if_mount_failed = false; mc.max_files = 4; mc.allocation_unit_size = 16 * 1024;
         if (mode_ == MODE_SPI) {
             if (pin[0] == GPIO_UNUSED) { why_ = "SD card CS pin not set (app: Pins tab, sd_cs)"; return false; }
-            if (!spi_started_) { if (!spi_.begin((int8_t)pin[1], (int8_t)pin[3], (int8_t)pin[2], (int8_t)pin[0])) { why_ = "the second SPI bus did not start (already used by a barometer on SPI?)"; return false; } spi_started_ = true; }
-            if (!SD.begin(pin[0], spi_, (uint32_t)mhz_ * 1000000u, "/sd", 4, false)) { why_ = "no usable SD card on SPI (card inserted? FAT32 formatted - not exFAT? wiring? lower blackbox.sd_mhz)"; return false; }
-            fs_ = &SD; which_ = 1;
+            spi_bus_config_t bc = {};
+            bc.mosi_io_num = pin[2]; bc.miso_io_num = pin[3]; bc.sclk_io_num = pin[1];     // (card DI = CMD pad, card DO = D0 pad)
+            bc.quadwp_io_num = -1; bc.quadhd_io_num = -1;
+            bc.data4_io_num = -1; bc.data5_io_num = -1; bc.data6_io_num = -1; bc.data7_io_num = -1;
+            bc.max_transfer_sz = 4000;
+            if (spi_bus_initialize(kSpiHost, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { why_ = "the second SPI bus did not start (already used by a barometer or a flow sensor on SPI?)"; return false; }
+            spi_owned_ = true;
+            sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+            host.slot = kSpiHost; host.max_freq_khz = (int)mhz_ * 1000;
+            sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+            slot.gpio_cs = (gpio_num_t)pin[0]; slot.host_id = kSpiHost;
+            if (esp_vfs_fat_sdspi_mount(kSpiMount, &host, &slot, &mc, &card_) != ESP_OK) {
+                card_ = nullptr; release_bus();
+                why_ = "no usable SD card on SPI (card inserted? FAT32 formatted - not exFAT? wiring? lower blackbox.sd_mhz)"; return false;
+            }
+            mp_ = kSpiMount;
         } else {
-#if defined(SOC_SDMMC_HOST_SUPPORTED)
-            if (!SD_MMC.setPins(pin[1], pin[2], pin[3])) { why_ = "SDMMC does not accept these pins"; return false; }
-            if (!SD_MMC.begin("/sdcard", true, false, (int)mhz_ * 1000, 4)) { why_ = "no usable SD card on SDMMC (card inserted? FAT32 formatted - not exFAT? pull-ups on CMD / D0, DAT3 high?)"; return false; }
-            fs_ = &SD_MMC; which_ = 2;
+#if SOC_SDMMC_HOST_SUPPORTED
+            sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+            host.max_freq_khz = (int)mhz_ * 1000;
+            sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+            slot.width = 1;
+#if SOC_SDMMC_USE_GPIO_MATRIX
+            slot.clk = (gpio_num_t)pin[1]; slot.cmd = (gpio_num_t)pin[2]; slot.d0 = (gpio_num_t)pin[3];
+#endif
+            if (esp_vfs_fat_sdmmc_mount(kMmcMount, &host, &slot, &mc, &card_) != ESP_OK) {
+                card_ = nullptr;
+                why_ = "no usable SD card on SDMMC (card inserted? FAT32 formatted - not exFAT? pull-ups on CMD / D0, DAT3 high?)"; return false;
+            }
+            mp_ = kMmcMount;
 #else
             why_ = "this chip has no SDMMC interface: use SPI mode"; return false;
 #endif
         }
-        if (!fs_->exists(bb::kCardDir) && !fs_->mkdir(bb::kCardDir)) { why_ = "cannot create the log directory on the card (write protected?)"; unmount(); return false; }
+        char d[48]; dir_path(d, sizeof(d));
+        struct stat st;
+        if (stat(d, &st) != 0 && mkdir(d, 0777) != 0 && errno != EEXIST) { why_ = "cannot create the log directory on the card (write protected?)"; unmount(); return false; }
         why_ = "";
         return true;
     }
     void unmount() override {
-        close_write(); if (rd_) rd_.close();
+        close_write(); close_read();
         rd_number_ = 0;
-        if (which_ == 1) SD.end();
-#if defined(SOC_SDMMC_HOST_SUPPORTED)
-        if (which_ == 2) SD_MMC.end();
-#endif
-        which_ = 0; fs_ = nullptr;
+        if (card_) { esp_vfs_fat_sdcard_unmount(mp_, card_); card_ = nullptr; }
+        release_bus();
+        mp_ = "";
     }
-    bool alive() override { return fs_ && fs_->exists(bb::kCardDir); }
-    uint64_t total_bytes() override {
-        if (which_ == 1) return SD.totalBytes();
-#if defined(SOC_SDMMC_HOST_SUPPORTED)
-        if (which_ == 2) return SD_MMC.totalBytes();
-#endif
-        return 0;
+    bool alive() override {
+        if (!card_) return false;
+        char d[48]; dir_path(d, sizeof(d));
+        struct stat st;
+        return stat(d, &st) == 0 && S_ISDIR(st.st_mode);
     }
-    uint64_t free_bytes() override {
-        uint64_t t = 0, u = 0;
-        if (which_ == 1) { t = SD.totalBytes(); u = SD.usedBytes(); }
-#if defined(SOC_SDMMC_HOST_SUPPORTED)
-        if (which_ == 2) { t = SD_MMC.totalBytes(); u = SD_MMC.usedBytes(); }
-#endif
-        return t > u ? t - u : 0;
-    }
+    uint64_t total_bytes() override { uint64_t t = 0, f = 0; return card_ && esp_vfs_fat_info(mp_, &t, &f) == ESP_OK ? t : 0; }
+    uint64_t free_bytes() override { uint64_t t = 0, f = 0; return card_ && esp_vfs_fat_info(mp_, &t, &f) == ESP_OK ? f : 0; }
     bool list(ListFn fn, void* ctx) override {
-        if (!fs_) return false;
-        File dir = fs_->open(bb::kCardDir);
-        if (!dir || !dir.isDirectory()) return false;
-        for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
-            if (!f.isDirectory()) { const uint32_t n = bb::card_file_number(f.name()); if (n) fn(ctx, n, (uint32_t)f.size()); }
-            f.close();
+        if (!card_) return false;
+        char d[48]; dir_path(d, sizeof(d));
+        DIR* dir = opendir(d);
+        if (!dir) return false;
+        while (struct dirent* e = readdir(dir)) {
+            if (e->d_type == DT_DIR) continue;
+            const uint32_t n = bb::card_file_number(e->d_name);
+            if (!n) continue;
+            char p[96]; snprintf(p, sizeof(p), "%s/%s", d, e->d_name);
+            struct stat st;
+            if (stat(p, &st) == 0) fn(ctx, n, (uint32_t)st.st_size);
         }
-        dir.close();
+        closedir(dir);
         return true;
     }
     bool open_write(uint32_t number) override {
-        if (!fs_) return false;
-        close_write(); if (rd_) { rd_.close(); rd_number_ = 0; }
-        char p[40]; path(number, p, sizeof(p));
-        wr_ = fs_->open(p, FILE_WRITE);
-        return (bool)wr_;
+        if (!card_) return false;
+        close_write(); close_read(); rd_number_ = 0;
+        char p[96]; path(number, p, sizeof(p));
+        wr_ = fopen(p, "wb");
+        if (wr_) setvbuf(wr_, nullptr, _IONBF, 0);              // (CardLog hands over 4 kB chunks: they go to FatFs as they are)
+        return wr_ != nullptr;
     }
-    bool write(const uint8_t* d, uint32_t n) override { return wr_ && wr_.write(d, n) == n; }
-    bool sync() override { if (!wr_) return false; wr_.flush(); return true; }    // flush() = fflush + fsync; a dead card shows up as a short write()
-    void close_write() override { if (wr_) wr_.close(); }
+    bool write(const uint8_t* d, uint32_t n) override { return wr_ && fwrite(d, 1, n, wr_) == n; }
+    bool sync() override { return wr_ && fflush(wr_) == 0 && fsync(fileno(wr_)) == 0; }     // a dead card shows up as a short write() or a failed sync
+    void close_write() override { if (wr_) { fclose(wr_); wr_ = nullptr; } }
     bool read(uint32_t number, uint32_t offset, uint8_t* buf, uint32_t n) override {
-        if (!fs_) return false;
+        if (!card_) return false;
         if (!rd_ || rd_number_ != number) {                       // a download reads one file from start to end: keep it open
-            if (rd_) rd_.close();
-            char p[40]; path(number, p, sizeof(p));
-            rd_ = fs_->open(p, FILE_READ); rd_number_ = number; rd_pos_ = 0;
+            close_read();
+            char p[96]; path(number, p, sizeof(p));
+            rd_ = fopen(p, "rb"); rd_number_ = number; rd_pos_ = 0;
             if (!rd_) { rd_number_ = 0; return false; }
+            setvbuf(rd_, nullptr, _IOFBF, 4096);
         }
-        if (rd_pos_ != offset && !rd_.seek(offset)) return false;
-        const size_t got = rd_.read(buf, n);
+        if (rd_pos_ != offset && fseek(rd_, (long)offset, SEEK_SET) != 0) return false;
+        const size_t got = fread(buf, 1, n, rd_);
         rd_pos_ = offset + (uint32_t)got;
         return got == n;
     }
     bool remove(uint32_t number) override {
-        if (!fs_) return false;
-        if (rd_ && rd_number_ == number) { rd_.close(); rd_number_ = 0; }
-        char p[40]; path(number, p, sizeof(p));
-        return fs_->remove(p);
+        if (!card_) return false;
+        if (rd_ && rd_number_ == number) { close_read(); rd_number_ = 0; }
+        char p[96]; path(number, p, sizeof(p));
+        return unlink(p) == 0;
     }
     const char* name() const override { return mode_ == MODE_SPI ? "sd-spi" : "sd-mmc"; }
     const char* why() const override { return why_; }
 
 private:
-    static void path(uint32_t number, char* out, size_t cap) {
-        const int n = snprintf(out, cap, "%s/", bb::kCardDir);
+    static constexpr spi_host_device_t kSpiHost = SPI3_HOST;      // the second bus (SPI_DEVICE_1)
+    static constexpr const char* kSpiMount = "/sd";
+    static constexpr const char* kMmcMount = "/sdcard";
+
+    void dir_path(char* out, size_t cap) const { snprintf(out, cap, "%s%s", mp_, bb::kCardDir); }
+    void path(uint32_t number, char* out, size_t cap) const {
+        const int n = snprintf(out, cap, "%s%s/", mp_, bb::kCardDir);
         bb::card_file_name(number, out + n, cap - (size_t)n);
     }
+    void close_read() { if (rd_) { fclose(rd_); rd_ = nullptr; } }
+    void release_bus() { if (spi_owned_) { spi_bus_free(kSpiHost); spi_owned_ = false; } }
+
     HardwareConfig hw_;
-    SPIClass spi_{(int)SPI_DEVICE_1};
-    fs::FS* fs_ = nullptr; File wr_, rd_;
+    sdmmc_card_t* card_ = nullptr;
+    FILE* wr_ = nullptr; FILE* rd_ = nullptr;
+    const char* mp_ = "";
     uint32_t rd_number_ = 0, rd_pos_ = 0;
-    uint8_t mode_ = MODE_SPI, mhz_ = 20, which_ = 0; bool spi_started_ = false; const char* why_ = "";
+    uint8_t mode_ = MODE_SPI, mhz_ = 20; bool spi_owned_ = false; const char* why_ = "";
 };
 
 class RtosLock : public bb::Lock {
@@ -152,8 +203,10 @@ public:
     // The write buffer: 512 kB of PSRAM when the module has some, otherwise 32 kB of internal RAM.
     static uint32_t give_buffer(bb::CardLog& card) {
         uint8_t* mem = nullptr; uint32_t size = 0;
-        if (psramFound()) { size = 512u * 1024u; mem = (uint8_t*)ps_malloc(size); }
-        if (!mem) { size = 32u * 1024u; mem = (uint8_t*)malloc(size); }
+#if CONFIG_SPIRAM
+        if (esp_psram_get_size() > 0) { size = 512u * 1024u; mem = (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+#endif
+        if (!mem) { size = 32u * 1024u; mem = (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
         if (!mem) size = 0;
         card.set_buffer(mem, size);
         return size;
