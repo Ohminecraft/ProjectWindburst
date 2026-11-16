@@ -4,12 +4,8 @@
 
 #pragma once
 
-#include <stdint.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <math.h>
+#include "../port/platform.h"
+
 #include "../proto/wbp_server.h"
 #include "../proto/wbp_fields.h"
 #include "../config/version.h"

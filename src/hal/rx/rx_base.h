@@ -4,15 +4,11 @@
 
 #pragma once
 
+#include "../../port/platform.h"
 #include "../../port/clock.h"
 #include "../../port/uart.h"
 #include "../../port/gpio.h"
-#if defined(ESP_PLATFORM)
-#include "driver/gpio.h"
-#include "hal/gpio_ll.h"
-#include "soc/gpio_struct.h"
-#include "esp_attr.h"
-#endif
+
 #include "rx_proto.h"
 #include "rx_pulse.h"
 #include "../../telemetry/crsf_telemetry.h"

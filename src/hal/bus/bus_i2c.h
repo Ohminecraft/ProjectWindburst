@@ -4,33 +4,327 @@
 
 #pragma once
 
+#include "../../config/fast_code.h"
 #include "../../port/platform.h"
-#include <stdint.h>
-#include <stddef.h>
-#if WB_PLATFORM_ESP32
-#include "driver/i2c_master.h"
-#elif WB_PLATFORM_STM32
-#include "pinmap.h"
-#endif
 
 struct I2CBus_config_t {
     uint8_t ioSdaGpio;
     uint8_t ioSclGpio;
     uint8_t addr;
     uint32_t bus_clock_speed;
+#if WB_STM32_LL
+    I2C_TypeDef* i2c = nullptr;   // I2C1, I2C2 ... (the pin numbers above are not used)
+    uint32_t timing = 0;          // v2 I2C only: the TIMINGR value; 0 keeps the one CubeMX set
+#endif
 };
 
 enum I2CBus_device_e {
     I2C_DEVICE_0,
     I2C_DEVICE_1,
-    I2C_DEVICE_2,
-    I2C_DEVICE_3,
-    I2C_DEVICE_4,
-    I2C_DEVICE_5,
     I2C_DEVICE_COUNT_MAX
 };
 
 #if WB_PLATFORM_ESP32
+// WB_I2C_ESP_LL (default 1): the controller is driven through the LL layer. -DWB_I2C_ESP_LL=0 keeps the old class on top of the
+// i2c_master driver (esp_driver_i2c), for code that needs I2CGetBusHandle().
+#ifndef WB_I2C_ESP_LL
+#define WB_I2C_ESP_LL 1
+#endif
+#if WB_I2C_ESP_LL
+// ESP32 (ESP-IDF): the I2C controller driven through the LL layer (hal/i2c_ll.h), polling, no interrupt, no queue, no lock, no
+// allocation: the same way bus_spi.h drives the SPI controller. No i2c_master driver, so no per-address handles either: the 7-bit
+// address goes straight into the bytes of the transaction, and I2CSetAddress() only changes which one the next call uses.
+//   - A register read is ONE hardware run: START, address + register, RESTART, address + read, the bytes (the last one NACKed), STOP.
+//     That holds up to 30 bytes out and 32 bytes in (the controller's FIFOs); a longer transfer is cut into runs with the END command
+//     (the bus is held between them, no STOP) and the FIFOs are refilled / drained in between. Nothing is lost, it only takes longer.
+//   - Every wait is bounded (cycle counter, the wire time of the run plus 3 ms). A NACK gives a false return, a STOP is sent. A stuck
+//     bus (timeout, lost arbitration) resets the controller and sets it up again. A device holding SDA low still needs clock pulses
+//     by hand. One thread at a time, as before.
+//   - The pins are open-drain on the GPIO matrix with the internal pull-ups on (as Wire.begin did; the board's own pull-ups do the real
+//     work). The controller belongs to this class: do not start the same port through the i2c_master driver as well.
+//   - I2CGetBusHandle() (the driver's bus handle) does not exist in this build. Code that needs it (i2c_master_bus_add_device) builds
+//     with -DWB_I2C_ESP_LL=0, which keeps the old driver-based class below.
+//   - Written against the ESP-IDF 6.1 headers (checked against the same names on 5.5): hal/i2c_ll.h, hal/i2c_hal.h, hal/i2c_periph.h.
+//     Needs 5.3 or newer (PERIPH_RCC_ATOMIC). If a component of yours lists REQUIRES explicitly, add: esp_hal_i2c esp_hal_gpio esp_driver_gpio
+//     esp_hw_support soc hal (on 5.x: hal soc esp_hw_support driver).
+
+class I2CBus {
+public:
+    I2CBus(I2CBus_device_e port)
+        : _port(port) {}
+    I2CBus(const I2CBus&) = delete;
+    I2CBus& operator=(const I2CBus&) = delete;
+
+    bool I2CInit(const I2CBus_config_t& config) {
+        end();
+        _config = config;
+        _addr = config.addr;
+        if (config.ioSdaGpio == 255 || config.ioSclGpio == 255) return false;
+        if ((int)_port >= kPorts) return false;
+        if (config.bus_clock_speed < 10000 || config.bus_clock_speed > 1000000) return false;
+        uint32_t src = 0;
+        if (esp_clk_tree_src_get_freq_hz((soc_module_clk_t)I2C_CLK_SRC_DEFAULT, ESP_CLK_TREE_SRC_FREQ_PRECISION_APPROX, &src) != ESP_OK || src == 0) return false;
+        _srcHz = src;
+        _cyclesPerBit = (kCpuHz / config.bus_clock_speed) * 2 + 1;
+
+        const int port = (int)_port;
+        PERIPH_RCC_ATOMIC() {
+            i2c_ll_enable_bus_clock(port, true);
+            i2c_ll_reset_register(port);
+            i2c_hal_init(&_hal, port);
+        }
+        _hw = _hal.dev;
+        routePin(config.ioSdaGpio, i2c_periph_signal[port].sda_out_sig, i2c_periph_signal[port].sda_in_sig);
+        routePin(config.ioSclGpio, i2c_periph_signal[port].scl_out_sig, i2c_periph_signal[port].scl_in_sig);
+        _sda = config.ioSdaGpio;
+        _scl = config.ioSclGpio;
+        configure();
+        _up = true;
+        return true;
+    }
+
+    // Gives the controller and the pins back. Another I2CInit() starts it again.
+    void end() {
+        if (!_up) return;
+        _up = false;
+        i2c_ll_disable_intr_mask(_hw, I2C_LL_INTR_MASK);
+        i2c_ll_clear_intr_mask(_hw, I2C_LL_INTR_MASK);
+        PERIPH_RCC_ATOMIC() {
+            i2c_hal_deinit(&_hal);
+            i2c_ll_enable_bus_clock((int)_port, false);
+        }
+        _hw = nullptr;
+        gpio_reset_pin((gpio_num_t)_sda);
+        gpio_reset_pin((gpio_num_t)_scl);
+    }
+
+    WB_FAST bool I2CReadRegister(
+        uint8_t reg,
+        uint8_t* buf,
+        uint8_t length
+    ) {
+        if (buf == nullptr || length == 0) {
+            return false;
+        }
+        return xfer(_addr, &reg, 1, buf, length);
+    }
+
+    WB_FAST bool I2CWriteRegister(uint8_t reg, uint8_t value) {
+        const uint8_t out[2] = {reg, value};
+        return xfer(_addr, out, 2, nullptr, 0);
+    }
+
+    // One byte, nothing after it: a command for chips without registers (MS5611).
+    WB_FAST bool I2CWriteByte(uint8_t value) {
+        return xfer(_addr, &value, 1, nullptr, 0);
+    }
+
+    // Select the device address for the next transactions (several sensors on one bus share this object).
+    void I2CSetAddress(uint8_t addr) { _addr = addr; }
+
+    // Raw transfers to ANY address, whatever I2CSetAddress() selected (and without changing it): bytes out in one transaction, bytes in
+    // in one transaction. For chips with their own register layout (the VL53 lidars, 16-bit register numbers).
+    WB_FAST bool I2CTransmit(uint8_t addr, const uint8_t* data, size_t length) {
+        if (!data || !length) return false;
+        return xfer(addr, data, length, nullptr, 0);
+    }
+    WB_FAST bool I2CReceive(uint8_t addr, uint8_t* buf, size_t length) {
+        if (!buf || !length) return false;
+        return xfer(addr, nullptr, 0, buf, length);
+    }
+
+    I2CBus_device_e I2CGetPort() {
+        return _port;
+    }
+
+private:
+#if defined(SOC_HP_I2C_NUM)
+    static constexpr int kPorts = SOC_HP_I2C_NUM;                // (the LP I2C of the C5 / C6 is not driven by this class)
+#else
+    static constexpr int kPorts = SOC_I2C_NUM;
+#endif
+    static constexpr uint32_t kFifo = I2C_LL_FIFO_LEN;           // 32: both the TX and the RX FIFO
+    static constexpr uint32_t kCpuHz = (uint32_t)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000000u;
+    static constexpr uint32_t kSlackCycles = kCpuHz / 1000 * 3;  // 3 ms on top of the wire time before a run is given up
+    static constexpr uint32_t kSclTimeoutUs = 2000;              // the controller's own limit for a device that stretches SCL
+    static_assert(kFifo >= 8 && I2C_LL_CMD_REG_NUM >= 8, "the run needs 7 command registers and a FIFO of a few bytes");
+
+    enum Result : uint8_t { kOk = 0, kNack, kBus };
+
+    // Pins on the GPIO matrix, open drain, pulled up.
+    static void routePin(uint8_t pin, uint32_t sigOut, uint32_t sigIn)
+    {
+        esp_rom_gpio_pad_select_gpio(pin);
+        gpio_ll_set_level(&GPIO, pin, 1);
+        gpio_ll_input_enable(&GPIO, pin);
+        gpio_ll_od_enable(&GPIO, pin);
+        gpio_ll_pullup_en(&GPIO, pin);
+        gpio_ll_pulldown_dis(&GPIO, pin);
+        esp_rom_gpio_connect_out_signal(pin, sigOut, false, false);
+        esp_rom_gpio_connect_in_signal(pin, sigIn, false);
+    }
+
+    // Controller reset and set up as a master at the configured clock (also the way back from a stuck bus).
+    void configure()
+    {
+        const int port = (int)_port;
+        PERIPH_RCC_ATOMIC() {
+            i2c_ll_reset_register(port);
+        }
+        i2c_hal_master_init(&_hal);
+        PERIPH_RCC_ATOMIC() {
+            i2c_ll_set_source_clk(_hw, I2C_CLK_SRC_DEFAULT);
+            i2c_hal_set_bus_timing(&_hal, (int)_config.bus_clock_speed, I2C_CLK_SRC_DEFAULT, (int)_srcHz);
+        }
+        i2c_hal_master_set_scl_timeout_val(&_hal, kSclTimeoutUs, _srcHz);
+        i2c_ll_master_set_fractional_divider(_hw, 0, 0);
+        i2c_ll_master_set_filter(_hw, 7);                        // glitch filter, as the driver's default config
+        i2c_ll_enable_fifo_mode(_hw, true);
+        i2c_ll_disable_intr_mask(_hw, I2C_LL_INTR_MASK);
+        i2c_ll_clear_intr_mask(_hw, I2C_LL_INTR_MASK);
+        i2c_ll_update(_hw);
+        i2c_ll_txfifo_rst(_hw);
+        i2c_ll_rxfifo_rst(_hw);
+        i2c_ll_enable_intr_mask(_hw, I2C_LL_MASTER_EVENT_INTR);  // (only the status bits: no interrupt is allocated, the wait polls them)
+    }
+
+    static WB_FAST i2c_ll_hw_cmd_t cmdOf(uint8_t op, uint8_t n = 0, bool ackCheck = false, uint8_t ackVal = 0)
+    {
+        i2c_ll_hw_cmd_t c;
+        c.val = 0;
+        c.op_code = op;
+        c.byte_num = n;
+        c.ack_en = ackCheck;                                     // a write: check that the device ACKs
+        c.ack_exp = 0;
+        c.ack_val = ackVal;                                      // a read: 0 = ACK the byte, 1 = NACK it (the last one)
+        return c;
+    }
+
+    // Start the run that is loaded (commands and FIFO) and wait for its end: the STOP when `stop`, else the END command.
+    WB_FAST Result run(bool stop, uint32_t wireBits)
+    {
+        i2c_dev_t* hw = _hw;
+        i2c_ll_clear_intr_mask(hw, I2C_LL_INTR_MASK);
+        i2c_ll_update(hw);
+        i2c_ll_start_trans(hw);
+        const uint32_t limit = wireBits * _cyclesPerBit + kSlackCycles;
+        const uint32_t t0 = esp_cpu_get_cycle_count();
+        for (;;) {
+            uint32_t st;
+            i2c_ll_get_intr_mask(hw, &st);
+            if (st) {
+                i2c_intr_event_t ev;
+                i2c_ll_master_get_event(hw, &ev);
+                if (ev == I2C_INTR_EVENT_NACK) return kNack;
+                if (ev == I2C_INTR_EVENT_TOUT || ev == I2C_INTR_EVENT_ARBIT_LOST) return kBus;
+                if (stop ? (ev == I2C_INTR_EVENT_TRANS_DONE) : (ev == I2C_INTR_EVENT_END_DET)) return kOk;
+            }
+            if ((uint32_t)(esp_cpu_get_cycle_count() - t0) > limit) return kBus;
+        }
+    }
+
+    // After a NACK the controller stops where it was: end the transaction with a STOP of our own.
+    WB_FAST void abortWithStop()
+    {
+        i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_STOP), 0);
+        if (run(true, 40) != kOk) recover();
+    }
+
+    // A bus that does not answer: the controller is reset and set up again.
+    void recover()
+    {
+        configure();
+    }
+
+    // `nOut` bytes out, then (after a RESTART) `nIn` bytes in, to the device `addr`. Either may be 0, not both.
+    WB_FAST bool xfer(uint8_t addr, const uint8_t* out, size_t nOut, uint8_t* in, size_t nIn)
+    {
+        if (!_up) return false;
+        i2c_dev_t* hw = _hw;
+        i2c_ll_txfifo_rst(hw);
+        i2c_ll_rxfifo_rst(hw);
+        size_t wo = 0, ro = 0;
+        bool wStarted = false, rStarted = false;
+        for (;;) {
+            uint8_t tx[kFifo];
+            uint32_t tn = 0;                                     // bytes in this run's TX FIFO
+            uint32_t ci = 0;                                     // command registers used
+            uint32_t bits = 10;                                  // wire time of the run in bits (start + stop and some)
+            if (wo < nOut) {
+                if (!wStarted) {
+                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+                    tx[tn++] = (uint8_t)(addr << 1);
+                    wStarted = true;
+                }
+                const size_t k = (nOut - wo < kFifo - tn) ? (nOut - wo) : (kFifo - tn);
+                memcpy(tx + tn, out + wo, k);
+                tn += (uint32_t)k;
+                wo += k;
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_WRITE, (uint8_t)tn, true), ci++);
+                bits += tn * 9;
+                if (wo < nOut || (nIn && tn + 1 > kFifo)) {      // more to write, or no room for the read address: hold the bus (END)
+                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_END), ci++);
+                    i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
+                    const Result r = run(false, bits);
+                    if (r != kOk) return fail(r);
+                    continue;
+                }
+                if (!nIn) {                                      // a write and nothing after it
+                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_STOP), ci++);
+                    i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
+                    const Result r = run(true, bits);
+                    return r == kOk ? true : fail(r);
+                }
+            }
+            // the read: RESTART, the address with the read bit, the bytes
+            if (!rStarted) {
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+                tx[tn++] = (uint8_t)((addr << 1) | 1);
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_WRITE, 1, true), ci++);
+                bits += 9;
+                rStarted = true;
+            }
+            const size_t remaining = nIn - ro;
+            const size_t k = (remaining < kFifo) ? remaining : kFifo;
+            const bool last = (k == remaining);
+            if (last) {
+                if (k > 1) i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)(k - 1), false, 0), ci++);
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, 1, false, 1), ci++);   // the last byte is NACKed
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_STOP), ci++);
+            } else {
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)k, false, 0), ci++);
+                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_END), ci++);
+            }
+            bits += (uint32_t)k * 9;
+            if (tn) i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
+            const Result r = run(last, bits);
+            if (r != kOk) return fail(r);
+            uint32_t got = 0;
+            i2c_ll_get_rxfifo_cnt(hw, &got);
+            if (got != k) { recover(); return false; }
+            i2c_ll_read_rxfifo(hw, in + ro, (uint8_t)k);
+            ro += k;
+            if (last) return true;
+        }
+    }
+
+    WB_FAST bool fail(Result r)
+    {
+        if (r == kNack) abortWithStop(); else recover();
+        return false;
+    }
+
+    i2c_hal_context_t _hal{};
+    i2c_dev_t* _hw = nullptr;
+    uint32_t _srcHz = 0;
+    uint32_t _cyclesPerBit = 0;
+    bool _up = false;
+    uint8_t _sda = 0, _scl = 0;
+    I2CBus_config_t _config{};
+    uint8_t _addr = 0;
+    I2CBus_device_e _port;
+};
+#else
 // ESP32 (ESP-IDF): the I2C master driver (esp_driver_i2c). A device is a handle with its address in it, so the bus keeps a handle per address
 // it has talked to (created on first use, up to kMaxDevices; the oldest is given up when there are more): I2CSetAddress() only
 // changes which one the next transaction uses, as it did with Wire. One thread at a time, as before.
@@ -160,6 +454,228 @@ private:
     i2c_master_dev_handle_t _cur = nullptr;
     uint8_t _curAddr = 0xFF;
     uint8_t _next = 0;
+    I2CBus_config_t _config{};
+    uint8_t _addr = 0;
+    I2CBus_device_e _port;
+};
+#endif  // WB_I2C_ESP_LL
+#elif WB_PLATFORM_STM32
+// STM32 (STM32Cube LL, no HAL): the I2C master driven through the LL flags, polling, no interrupts, no DMA.
+// The pins, the I2C instance and the clocks come from the CubeMX LL project; the config carries the instance (I2C1 ...).
+// This class keeps the 7-bit address, as Wire did.
+//   - F1/F4/L1 (I2C_CCR_CCR, the old I2C): the bus clock is set from the config (standard/fast mode, duty 2). The master
+//     receive sequences for 1, 2 and 3 or more bytes follow the reference manual.
+//   - F0/F3/F7/G4/L4/H7 (I2C_CR2_NBYTES): the timing register is CubeMX's; the clock of the config is ignored unless the config's
+//     `timing` is not 0 (the TIMINGR value, then written with LL_I2C_SetTiming). A transfer is at most 255 bytes.
+//   - A wait that does not finish (a stuck bus), or a lost bus, switches the peripheral off and on again, so that the next
+//     transfer has a chance. A NACK is only a false return. A device holding SDA low still needs clock pulses by hand.
+class I2CBus {
+public:
+    I2CBus(I2CBus_device_e port)
+        : _port(port) {}
+    I2CBus(const I2CBus&) = delete;
+    I2CBus& operator=(const I2CBus&) = delete;
+
+    bool I2CInit(const I2CBus_config_t& config) {
+        _config = config;
+        _addr = config.addr;
+        _i = config.i2c;
+        if (!_i) return false;
+        LL_I2C_Disable(_i);
+#if defined(I2C_CR2_NBYTES)
+        if (config.timing) LL_I2C_SetTiming(_i, config.timing);
+#else
+        LL_RCC_ClocksTypeDef c;
+        LL_RCC_GetSystemClocksFreq(&c);
+        LL_I2C_ConfigSpeed(_i, c.PCLK1_Frequency, config.bus_clock_speed, LL_I2C_DUTYCYCLE_2);
+#endif
+        LL_I2C_Enable(_i);
+        return true;
+    }
+
+    bool I2CReadRegister(
+        uint8_t reg,
+        uint8_t* buf,
+        uint8_t length
+    ) {
+        if (!_i || buf == nullptr || length == 0) {
+            return false;
+        }
+        return xfer(_addr, &reg, 1, buf, length);
+    }
+
+    bool I2CWriteRegister(uint8_t reg, uint8_t value) {
+        if (!_i) return false;
+        const uint8_t out[2] = {reg, value};
+        return xfer(_addr, out, 2, nullptr, 0);
+    }
+
+    // One byte, nothing after it: a command for chips without registers (MS5611).
+    bool I2CWriteByte(uint8_t value) {
+        if (!_i) return false;
+        return xfer(_addr, &value, 1, nullptr, 0);
+    }
+
+    // Select the device address for the next transactions (several sensors on one bus share this object).
+    void I2CSetAddress(uint8_t addr) { _addr = addr; }
+
+    // Raw transfers to ANY address, whatever I2CSetAddress() selected (and without changing it): bytes out in one transaction, bytes in
+    // in one transaction. For chips with their own register layout (the VL53 lidars, 16-bit register numbers).
+    bool I2CTransmit(uint8_t addr, const uint8_t* data, size_t length) {
+        if (!_i || !data || !length || length > 255) return false;
+        return xfer(addr, data, length, nullptr, 0);
+    }
+    bool I2CReceive(uint8_t addr, uint8_t* buf, size_t length) {
+        if (!_i || !buf || !length || length > 255) return false;
+        return xfer(addr, nullptr, 0, buf, length);
+    }
+
+    // The I2C instance, for code that drives its own device on this bus. There is no TwoWire here.
+    I2C_TypeDef* I2CGetInstance() { return _i; }
+
+    I2CBus_device_e I2CGetPort() {
+        return _port;
+    }
+
+private:
+    static constexpr uint32_t kSpin = 300000;                    // the way out of a stuck wait
+
+    // Wait for `cond`; a wait that runs out gives the peripheral a reset and the transfer up.
+#define WB_I2C_WAIT(cond) do { uint32_t n_ = kSpin; while (!(cond)) { if (--n_ == 0) return fail(); } } while (0)
+
+    bool fail() {
+#if !defined(I2C_CR2_NBYTES)
+        LL_I2C_GenerateStopCondition(_i);
+#endif
+        LL_I2C_Disable(_i);
+        LL_I2C_Enable(_i);
+        return false;
+    }
+
+#if defined(I2C_CR2_NBYTES)
+    // ---- the I2C with the timing register (v2) ----
+    // A NACK: the flags are cleared and, when the transfer was not ending by itself, the bus is released.
+    bool nack(bool needStop) {
+        LL_I2C_ClearFlag_NACK(_i);
+        if (needStop) LL_I2C_GenerateStopCondition(_i);
+        uint32_t n = kSpin;
+        while (!LL_I2C_IsActiveFlag_STOP(_i)) { if (--n == 0) return fail(); }
+        LL_I2C_ClearFlag_STOP(_i);
+        LL_I2C_ClearFlag_TXE(_i);                                // (flush a byte that was not sent)
+        return false;
+    }
+
+    // `nOut` bytes out (0 .. 255), then, after a repeated start, `nIn` bytes in (0 .. 255).
+    bool xfer(uint8_t addr, const uint8_t* out, size_t nOut, uint8_t* in, size_t nIn) {
+        const uint32_t a = (uint32_t)addr << 1;
+        if (nOut) {
+            LL_I2C_HandleTransfer(_i, a, LL_I2C_ADDRSLAVE_7BIT, nOut,
+                                  nIn ? LL_I2C_MODE_SOFTEND : LL_I2C_MODE_AUTOEND, LL_I2C_GENERATE_START_WRITE);
+            for (size_t k = 0; k < nOut; k++) {
+                WB_I2C_WAIT(LL_I2C_IsActiveFlag_TXIS(_i) || LL_I2C_IsActiveFlag_NACK(_i));
+                if (LL_I2C_IsActiveFlag_NACK(_i)) return nack(nIn != 0);
+                LL_I2C_TransmitData8(_i, out[k]);
+            }
+            if (nIn) {
+                WB_I2C_WAIT(LL_I2C_IsActiveFlag_TC(_i) || LL_I2C_IsActiveFlag_NACK(_i));
+                if (LL_I2C_IsActiveFlag_NACK(_i)) return nack(true);
+            }
+        }
+        if (nIn) {
+            LL_I2C_HandleTransfer(_i, a, LL_I2C_ADDRSLAVE_7BIT, nIn, LL_I2C_MODE_AUTOEND, LL_I2C_GENERATE_START_READ);
+            for (size_t k = 0; k < nIn; k++) {
+                WB_I2C_WAIT(LL_I2C_IsActiveFlag_RXNE(_i) || LL_I2C_IsActiveFlag_NACK(_i));
+                if (LL_I2C_IsActiveFlag_NACK(_i)) return nack(false);
+                in[k] = LL_I2C_ReceiveData8(_i);
+            }
+        }
+        // the stop (or the NACK that ended the transfer)
+        WB_I2C_WAIT(LL_I2C_IsActiveFlag_STOP(_i) || LL_I2C_IsActiveFlag_NACK(_i));
+        if (LL_I2C_IsActiveFlag_NACK(_i)) return nack(false);
+        LL_I2C_ClearFlag_STOP(_i);
+        return true;
+    }
+#else
+    // ---- the old I2C (v1: SB / ADDR / TXE / BTF / RXNE) ----
+    // A NACK (AF): the flag is cleared and the bus released.
+    bool nack() {
+        LL_I2C_ClearFlag_AF(_i);
+        LL_I2C_GenerateStopCondition(_i);
+        return false;
+    }
+
+    // START, the address (8 bit, read flag included) and ADDR (not cleared here).
+    bool start(uint8_t addr8) {
+        LL_I2C_GenerateStartCondition(_i);
+        WB_I2C_WAIT(LL_I2C_IsActiveFlag_SB(_i));
+        LL_I2C_TransmitData8(_i, addr8);
+        WB_I2C_WAIT(LL_I2C_IsActiveFlag_ADDR(_i) || LL_I2C_IsActiveFlag_AF(_i));
+        return !LL_I2C_IsActiveFlag_AF(_i);
+    }
+
+    bool readPhase(uint8_t addr, uint8_t* in, size_t n) {
+        LL_I2C_AcknowledgeNextData(_i, LL_I2C_ACK);
+        if (n == 2) LL_I2C_EnableBitPOS(_i); else LL_I2C_DisableBitPOS(_i);
+        if (!start((uint8_t)((addr << 1) | 1))) return nack();
+        if (n == 1) {
+            uint32_t pm = __get_PRIMASK(); __disable_irq();      // NACK, ADDR and STOP must follow one another closely
+            LL_I2C_AcknowledgeNextData(_i, LL_I2C_NACK);
+            LL_I2C_ClearFlag_ADDR(_i);
+            LL_I2C_GenerateStopCondition(_i);
+            __set_PRIMASK(pm);
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_RXNE(_i));
+            in[0] = LL_I2C_ReceiveData8(_i);
+        } else if (n == 2) {
+            uint32_t pm = __get_PRIMASK(); __disable_irq();
+            LL_I2C_AcknowledgeNextData(_i, LL_I2C_NACK);
+            LL_I2C_ClearFlag_ADDR(_i);
+            __set_PRIMASK(pm);
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_BTF(_i));
+            LL_I2C_GenerateStopCondition(_i);
+            in[0] = LL_I2C_ReceiveData8(_i);
+            in[1] = LL_I2C_ReceiveData8(_i);
+            LL_I2C_DisableBitPOS(_i);
+        } else {
+            LL_I2C_ClearFlag_ADDR(_i);
+            size_t k = 0;
+            for (; k + 3 < n; k++) {                              // all but the last three bytes
+                WB_I2C_WAIT(LL_I2C_IsActiveFlag_RXNE(_i));
+                in[k] = LL_I2C_ReceiveData8(_i);
+            }
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_BTF(_i));            // byte n-2 in DR, n-1 in the shift register
+            LL_I2C_AcknowledgeNextData(_i, LL_I2C_NACK);
+            in[n - 3] = LL_I2C_ReceiveData8(_i);
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_BTF(_i));
+            LL_I2C_GenerateStopCondition(_i);
+            in[n - 2] = LL_I2C_ReceiveData8(_i);
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_RXNE(_i));
+            in[n - 1] = LL_I2C_ReceiveData8(_i);
+        }
+        LL_I2C_AcknowledgeNextData(_i, LL_I2C_ACK);
+        return true;
+    }
+
+    bool xfer(uint8_t addr, const uint8_t* out, size_t nOut, uint8_t* in, size_t nIn) {
+        if (nOut) {
+            LL_I2C_AcknowledgeNextData(_i, LL_I2C_ACK);
+            LL_I2C_DisableBitPOS(_i);
+            if (!start((uint8_t)(addr << 1))) return nack();
+            LL_I2C_ClearFlag_ADDR(_i);
+            for (size_t k = 0; k < nOut; k++) {
+                WB_I2C_WAIT(LL_I2C_IsActiveFlag_TXE(_i) || LL_I2C_IsActiveFlag_AF(_i));
+                if (LL_I2C_IsActiveFlag_AF(_i)) return nack();
+                LL_I2C_TransmitData8(_i, out[k]);
+            }
+            WB_I2C_WAIT(LL_I2C_IsActiveFlag_BTF(_i) || LL_I2C_IsActiveFlag_AF(_i));
+            if (LL_I2C_IsActiveFlag_AF(_i)) return nack();
+            if (!nIn) { LL_I2C_GenerateStopCondition(_i); return true; }
+        }
+        return readPhase(addr, in, nIn);
+    }
+#endif
+#undef WB_I2C_WAIT
+
+    I2C_TypeDef* _i = nullptr;
     I2CBus_config_t _config{};
     uint8_t _addr = 0;
     I2CBus_device_e _port;

@@ -7,7 +7,7 @@
 
 #include "motor_output.h"
 #include "../../port/platform.h"
-#if defined(ESP32)
+#if WB_PLATFORM_ESP32
 #include "dshot.h"
 #include "pwm_oneshot.h"
 #elif WB_PLATFORM_STM32                 // PWM / Oneshot / Multishot / brushed on the timers (port/pwm.h); DShot: timer + DMA burst

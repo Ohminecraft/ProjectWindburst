@@ -3,6 +3,7 @@
  */
 
 #pragma once
+#include "../port/platform.h"
 #include "../config/fast_code.h"
 
 #include "../hal/acc_gyro/acc_gyro_base.h"
@@ -46,12 +47,7 @@
 #include "sysload.h"
 #include "../port/clock.h"
 #include "../port/uart.h"
-#if defined(ESP_PLATFORM)
-#include <stdio.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_system.h"
-#endif
+
 // the enums the settings select drivers by (cast straight from the schema)
 static_assert((int)wbp::RX_PROTOCOL_MSP == (int)rx::PROTO_MSP && (int)wbp::RX_PROTOCOL_SPEKTRUM1024 == (int)rx::PROTO_SPEKTRUM1024 && (int)wbp::RX_PROTOCOL_MAVLINK == (int)rx::PROTO_MAVLINK, "rx_protocol");
 static_assert((int)wbp::MAG_MODEL_MSP == (int)MagSensor::Model::MSP && (int)wbp::MAG_MODEL_RM3100 == (int)MagSensor::Model::RM3100, "mag_model");

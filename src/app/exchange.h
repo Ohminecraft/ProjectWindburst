@@ -3,11 +3,9 @@
  */
 
 #pragma once
+#include "../port/platform.h"
 #include "../config/fast_code.h"
 
-#include <stdint.h>
-#include <string.h>
-#include <atomic>
 #include "telemetry.h"
 
 // ============================================================================

@@ -20,27 +20,14 @@
  *   the console must not sit on the port of the app link (CONFIG_ESP_CONSOLE_NONE, or the USB Serial/JTAG when the link is UART0 / OTG)
  *   WB_LINK_USB_JTAG=1 (build flag): the app link is the USB Serial/JTAG port; otherwise UART0 (see app/link_app.h)
  */
-#if defined(ESP_PLATFORM) && !defined(_WINDBURST_TX)      // (the STM32 build: main_stm32.cpp; the transmitter: main_tx.cpp)
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+#include "port/platform.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_attr.h"
-#include "esp_chip_info.h"
-#include "esp_flash.h"
-#include "esp_random.h"
-#include "esp_rom_sys.h"                 // esp_rom_get_cpu_ticks_per_us()
-#include "esp_system.h"                  // esp_reset_reason()
-#include "esp_timer.h"
-#if CONFIG_SPIRAM
-#include "esp_psram.h"
-#endif
+#if WB_PLATFORM_ESP32 && !defined(_WINDBURST_TX)      // (the STM32 build: main_stm32.cpp; the transmitter: main_tx.cpp)
 
 #ifndef WB_LINK_BAUD
 #define WB_LINK_BAUD 115200          // UART0 / USB-serial bridge. Ignored on USB (see WB_LINK_KIND in app/link_app.h).
 #endif
+
 #include "config/version.h"
 
 #include "app/flight_app.h"
@@ -67,8 +54,6 @@ static wbp::Settings settings;
 #if defined(CONFIG_IDF_TARGET_ESP32)
 // The plain ESP32: the static data area is small, and with the rest of the firmware the flight app (~75 kB) no longer fits in it.
 // It lives in the internal heap instead (asked for explicitly: never PSRAM), made before everything below that uses it.
-#include <new>
-#include "esp_heap_caps.h"
 static FlightApp& flight = *new (heap_caps_malloc(sizeof(FlightApp), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) FlightApp;
 #else
 static FlightApp flight;

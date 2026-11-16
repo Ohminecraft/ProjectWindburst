@@ -45,12 +45,24 @@ public:
         monitor.reset();
         if (pin_ != GPIO_UNUSED) {
             if (!port::adc_pin_ok(pin_)) fail_ = WB_PLATFORM_STM32 ? "battery pin is not an ADC pin" : "battery pin is not an ADC pin (ESP32-S3: GPIO1..GPIO20)";
-            else { gpio_ll_input_enable(&GPIO, port::apin(pin_)); adc_ok_ = true; }
+            else { 
+#if WB_PLATFORM_ESP32
+                gpio_ll_input_enable(&GPIO, port::apin(pin_));
+#else 
+                pinMode(port::apin(pin_), INPUT);
+#endif
+                adc_ok_ = true; }
         } else if (wanted_ == batt::SRC_ADC) fail_ = "battery ADC pin not set (app: Pins tab, or hardware_config.h)";
         cur_pin_ = GPIO_UNUSED; cur_adc_ok_ = false; cur_fail_ = ""; cur_mv_ = 0; current.reset();
         if (cur_pin_wanted_ != GPIO_UNUSED) {
             if (!port::adc_pin_ok(cur_pin_wanted_)) cur_fail_ = WB_PLATFORM_STM32 ? "current sensor pin is not an ADC pin" : "current sensor pin is not an ADC pin (ESP32-S3: GPIO1..GPIO20)";
-            else { cur_pin_ = cur_pin_wanted_; gpio_ll_input_enable(&GPIO, port::apin(cur_pin_)); cur_adc_ok_ = true; }
+            else { cur_pin_ = cur_pin_wanted_; 
+#if WB_PLATFORM_ESP32
+                gpio_ll_input_enable(&GPIO, port::apin(cur_pin_)); 
+#else
+                pinMode(port::apin(cur_pin_), INPUT);
+#endif
+                cur_adc_ok_ = true; }
         } else if (cur_wanted_ == batt::CUR_ADC) cur_fail_ = "current sensor ADC pin not set (app: Pins tab, curr_adc)";
         if (wanted_ == batt::SRC_NONE) { fail_ = "battery monitoring switched off"; return false; }
         if (wanted_ == batt::SRC_ADC) return adc_ok_;

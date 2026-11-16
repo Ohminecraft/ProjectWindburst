@@ -4,9 +4,6 @@
 
 #pragma once
 
-#if defined(ARDUINO)
-    #include <Arduino.h>
-#endif
 #include "../../config/fast_code.h"
 #include "../../port/pwm.h"
 #include "motor_hw.h"

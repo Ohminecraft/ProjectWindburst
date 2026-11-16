@@ -159,7 +159,15 @@ public:
         c.spi_mode = 0;
         if (!spi_.SPIInit(c)) return false;
 #if defined(ESP_PLATFORM)
-        gpio_reset_pin((gpio_num_t)ce); gpio_set_level((gpio_num_t)ce, 0); gpio_set_direction((gpio_num_t)ce, GPIO_MODE_OUTPUT);
+        gpio_ll_intr_disable(&GPIO, ce);
+        if (GPIO_IS_VALID_OUTPUT_GPIO(ce)) {
+            gpio_ll_pullup_en(&GPIO, ce);
+        }
+        gpio_ll_pulldown_dis(&GPIO, ce);
+        gpio_ll_input_disable(&GPIO, ce);
+        gpio_ll_output_disable(&GPIO, ce);
+        gpio_ll_set_level(&GPIO, ce, 0);
+        gpio_ll_output_enable(&GPIO, ce);
 #else
         pinMode(ce, OUTPUT); digitalWrite(ce, LOW);
 #endif
@@ -169,7 +177,7 @@ public:
     uint8_t xfer(uint8_t v) override { return spi_.SPITransferByte(v); }
     void ce(bool on) override {
 #if defined(ESP_PLATFORM)
-        gpio_set_level((gpio_num_t)ce_, on ? 1 : 0);
+        gpio_ll_set_level(&GPIO, ce_, on ? 1 : 0);
 #else
         digitalWrite(ce_, on ? HIGH : LOW);
 #endif

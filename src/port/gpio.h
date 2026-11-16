@@ -4,15 +4,6 @@
 
 #pragma once
 #include "platform.h"
-#include <stdint.h>
-#if WB_PLATFORM_STM32
-#include "pinmap.h"
-#elif WB_PLATFORM_ESP32
-#include "driver/gpio.h"
-#include "esp_adc/adc_oneshot.h"
-#include "esp_adc/adc_cali.h"
-#include "esp_adc/adc_cali_scheme.h"
-#endif
 
 // ============================================================================
 // Pins and the ADC, given the one-byte pin number of the settings (port/pin_names.h says what it means per chip).

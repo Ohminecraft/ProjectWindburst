@@ -4,28 +4,8 @@
 
 #pragma once
 
-#include <stdio.h>
-#include <string.h>
-#include <errno.h>
-#include <dirent.h>
-#include <unistd.h>
-#include <sys/stat.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-#include "esp_heap_caps.h"
-#include "esp_vfs_fat.h"
-#include "sdmmc_cmd.h"
-#include "driver/gpio.h"
-#include "driver/spi_common.h"
-#include "driver/sdspi_host.h"
-#include "soc/soc_caps.h"
-#if SOC_SDMMC_HOST_SUPPORTED
-#include "driver/sdmmc_host.h"
-#endif
-#if CONFIG_SPIRAM
-#include "esp_psram.h"
-#endif
+#include "../port/platform.h"
+
 #include "bb_card.h"
 #include "../port/clock.h"
 #include "../config/hardware_config.h"

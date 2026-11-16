@@ -11,11 +11,7 @@
 //   STM32: the "STM32duino FreeRTOS" library (one core, stacks in WORDS, the scheduler started by us at the end of setup()).
 // Everything else (vTaskDelay, mutexes, task notifications) is the same API on both.
 // ============================================================================
-#if WB_PLATFORM_ESP32
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
-#elif WB_PLATFORM_STM32
+#if WB_PLATFORM_STM32
 #include <Arduino.h>
 #include <STM32FreeRTOS.h>
 #endif

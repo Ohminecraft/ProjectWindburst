@@ -9,8 +9,6 @@
 // The settings in the ESP32's NVS (Preferences), one key per section record (proto/settings_store.h). The flight controller
 // (main.cpp) and the DIY transmitter (main_tx.cpp) both keep theirs here.
 #if WB_PLATFORM_ESP32
-#include <nvs.h>
-#include <nvs_flash.h>
 class NvsStorage : public wbp::Storage {
 public:
     bool begin(const char* ns = "windburst") {

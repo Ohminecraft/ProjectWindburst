@@ -4,20 +4,10 @@
 
 #pragma once
 #include "platform.h"
-#if defined(ARDUINO)
-    #include <Arduino.h>
-#endif
+
 #if WB_PLATFORM_STM32
 #include "pinmap.h"
 #include "HardwareTimer.h"
-#elif WB_PLATFORM_ESP32
-#include "hal/ledc_ll.h"
-#include "hal/gpio_ll.h"
-#include "soc/ledc_struct.h"
-#include "soc/gpio_sig_map.h"
-#include "soc/soc_caps.h"
-#include "esp_rom_gpio.h"
-#include "esp_private/periph_ctrl.h"
 #endif
 
 // ============================================================================
@@ -52,16 +42,15 @@ constexpr int kTimers = 4, kChannels = 8;
 constexpr uint32_t kApbHz = 80000000u;                        // the low-speed timers count the APB clock (ledc_init selects it)
 struct Timer { uint32_t hz = 0; uint8_t bits = 0, users = 0; };
 inline Timer* timers() { static Timer t[kTimers]; return t; }
-inline uint8_t* chan_pin() { static uint8_t p[kChannels] = {255, 255, 255, 255, 255, 255, 255, 255}; return p; }
+inline uint8_t* chan_pin() { static uint8_t p[kChannels] = {GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED, GPIO_UNUSED}; return p; }
 inline uint8_t* chan_timer() { static uint8_t t[kChannels] = {}; return t; }
 inline int find(uint8_t pin) { for (int c = 0; c < kChannels; c++) if (chan_pin()[c] == pin) return c; return -1; }
 inline void ledc_init() {
     static bool done = false;
     if (done) return;
-    PERIPH_RCC_ATOMIC() {
-        ledc_ll_enable_bus_clock(0, true);
-        ledc_ll_reset_register(0);
-    }
+    int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+    ledc_ll_enable_bus_clock(0, true);
+    ledc_ll_reset_register(0);
     ledc_ll_set_slow_clk_sel(&LEDC, LEDC_SLOW_CLK_APB);       // without a source the low-speed timers do not count at all
     done = true;
 }
@@ -75,7 +64,7 @@ inline void channel_duty(int c, uint32_t duty) {
 
 inline bool pwm_attach(uint8_t pin, uint32_t hz, uint8_t bits) {
     using namespace pwm_detail;
-    if (pin == 255 || pin >= SOC_GPIO_PIN_COUNT || hz == 0 || bits < 1 || bits > SOC_LEDC_TIMER_BIT_WIDTH || find(pin) >= 0) return false;
+    if (pin == GPIO_UNUSED || pin >= SOC_GPIO_PIN_COUNT || hz == 0 || bits < 1 || bits > SOC_LEDC_TIMER_BIT_WIDTH || find(pin) >= 0) return false;
     // the timer's divider: fixed point with 8 fraction bits, 1.0 .. 1023.99
     const uint64_t div_q8 = ((uint64_t)kApbHz << 8) / ((uint64_t)hz << bits);
     if (div_q8 < 256u || div_q8 >= (1u << 18)) return false;
@@ -83,7 +72,7 @@ inline bool pwm_attach(uint8_t pin, uint32_t hz, uint8_t bits) {
     int t = -1, c = -1;
     for (int i = 0; i < kTimers; i++) if (timers()[i].users && timers()[i].hz == hz && timers()[i].bits == bits) { t = i; break; }
     if (t < 0) for (int i = 0; i < kTimers; i++) if (!timers()[i].users) { t = i; break; }
-    for (int i = 0; i < kChannels; i++) if (chan_pin()[i] == 255) { c = i; break; }
+    for (int i = 0; i < kChannels; i++) if (chan_pin()[i] == GPIO_UNUSED) { c = i; break; }
     if (t < 0 || c < 0) return false;
     Timer& T = timers()[t]; const ledc_timer_t tm = (ledc_timer_t)t; const ledc_channel_t ch = (ledc_channel_t)c;
     if (!T.users) {
@@ -125,7 +114,7 @@ inline void pwm_detach(uint8_t pin) {
     gpio_ll_output_disable(&GPIO, pin);
     Timer& T = timers()[chan_timer()[c]];
     if (T.users && --T.users == 0) ledc_ll_timer_pause(&LEDC, LEDC_LOW_SPEED_MODE, (ledc_timer_t)chan_timer()[c]);
-    chan_pin()[c] = 255;
+    chan_pin()[c] = GPIO_UNUSED;
 }
 inline const char* pwm_timer_name(uint8_t) { return "LEDC"; }
 

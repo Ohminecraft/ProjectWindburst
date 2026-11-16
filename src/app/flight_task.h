@@ -3,12 +3,9 @@
  */
 
 #pragma once
+#include "../port/platform.h"
 #include "../config/fast_code.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
-#include "driver/gptimer.h"
 #include "flight_app.h"
 
 // ============================================================================

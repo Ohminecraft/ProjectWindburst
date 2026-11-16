@@ -14,29 +14,6 @@
 #include "../telemetry/mavlink.h"
 #include "cli.h"
 #include "../hal/motor/esc4way.h"
-#if WB_PLATFORM_ESP32
-#include <nvs.h>
-#include <driver/gpio.h>
-#include <esp_rom_gpio.h>
-#include <soc/gpio_sig_map.h>
-#include <esp_timer.h>
-#include <stdio.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_system.h"
-#include "soc/rtc_cntl_reg.h"                    // RTC_CNTL_OPTION1_REG: restart into the ROM bootloader
-#include "driver/uart.h"
-#ifndef WB_LINK_USB_JTAG
-#define WB_LINK_USB_JTAG 0                       // 1: the app link is the chip's USB Serial/JTAG port (build flag -DWB_LINK_USB_JTAG=1)
-#endif
-#if WB_LINK_USB_JTAG
-#include "driver/usb_serial_jtag.h"
-#endif
-#if defined(WB_USB_OTG) && WB_USB_OTG
-#include "tinyusb.h"                             // component espressif/esp_tinyusb (CONFIG_TINYUSB_CDC_ENABLED=y); tusb.h comes with it
-#include "tinyusb_cdc_acm.h"
-#endif
-#endif
 
 // ============================================================================
 // Arduino (STM32) / ESP-IDF (ESP32) ends of the app link:
@@ -95,21 +72,20 @@ public:
 // availableForWrite() first (StreamPort::room()): uart_write_bytes() waits when the ring is full.
 class UartStream : public WbStream {
 public:
-    explicit UartStream(uart_port_t n = UART_NUM_0) : n_(n) {}
+    explicit UartStream(uart_port_t n = UART_NUM_0) : sp_(n) {}
     bool begin(uint32_t baud, size_t rx_buf, size_t tx_buf) {
-        uart_config_t c = {};
-        c.baud_rate = (int)baud; c.data_bits = UART_DATA_8_BITS; c.parity = UART_PARITY_DISABLE; c.stop_bits = UART_STOP_BITS_1;
-        c.flow_ctrl = UART_HW_FLOWCTRL_DISABLE; c.source_clk = UART_SCLK_DEFAULT;
-        if (uart_driver_install(n_, (int)(rx_buf > 256 ? rx_buf : 256), (int)tx_buf, 0, nullptr, 0) != ESP_OK) return false;
-        return uart_param_config(n_, &c) == ESP_OK;
+        sp_.setRxBufferSize(rx_buf);
+        sp_.setTxBufferSize(tx_buf);
+        return sp_.begin(baud, SERIAL_8N1, -1, -1, false);   // -1 / -1: pins stay as they are (UART0 default pins)
     }
-    void end() { uart_driver_delete(n_); }
-    int available() override { size_t n = 0; return uart_get_buffered_data_len(n_, &n) == ESP_OK ? (int)n : 0; }
-    int read() override { uint8_t c; return uart_read_bytes(n_, &c, 1, 0) == 1 ? (int)c : -1; }
-    size_t write(const uint8_t* d, size_t n) override { const int w = n ? uart_write_bytes(n_, d, n) : 0; return w > 0 ? (size_t)w : 0; }
-    int availableForWrite() override { size_t f = 0; return uart_get_tx_buffer_free_size(n_, &f) == ESP_OK ? (int)f : 0; }
+    void end() { sp_.end(); }
+    int available() override { return sp_.available(); }
+    int read() override { return sp_.read(); }
+    size_t read(uint8_t* b, size_t n) { return sp_.read(b, n); }          // bulk read, not in WbStream
+    size_t write(const uint8_t* d, size_t n) override { return sp_.write(d, n); }
+    int availableForWrite() override { return sp_.availableForWrite(); }
 private:
-    uart_port_t n_;
+    port::SerialPort sp_;
 };
 
 #if WB_LINK_USB_JTAG
@@ -334,13 +310,19 @@ public:
     EspEscPort(WbStream& s, app::QueuedTransport& tx, const EscPins& p) : s_(s), tx_(tx), p_(p) { last_ms_ = link_now_ms(); }
     void begin() {
         for (int i = 0; i < p_.n; i++) {
-            const gpio_num_t g = (gpio_num_t)p_.pin[i];
-            gpio_reset_pin(g);                                // (takes the pin from the RMT / LEDC output: plain GPIO from here on)
-            esp_rom_gpio_connect_out_signal(g, SIG_GPIO_OUT_IDX, false, false);
-            gpio_set_level(g, 1);
-            gpio_set_direction(g, GPIO_MODE_INPUT);
-            if (p_.pullup) gpio_pullup_en(g); else gpio_pullup_dis(g);
-            gpio_pulldown_dis(g);
+            const uint8_t g = p_.pin[i];
+            gpio_ll_intr_disable(&GPIO, g);
+            if (GPIO_IS_VALID_OUTPUT_GPIO(g)) {
+                gpio_ll_pullup_en(&GPIO, g);
+            }
+            gpio_ll_pulldown_dis(&GPIO, g);
+            gpio_ll_input_disable(&GPIO, g);
+            gpio_ll_output_disable(&GPIO, g);
+            esp_rom_gpio_connect_out_signal(g, SIG_GPIO_OUT_IDX, false, false); // (takes the pin from the RMT / LEDC output: plain GPIO from here on)
+            gpio_ll_set_level(&GPIO, g, 1);
+            gpio_ll_input_enable(&GPIO, g);
+            if (p_.pullup) gpio_ll_pullup_en(&GPIO, g); else gpio_ll_pullup_dis(&GPIO, g);
+            gpio_ll_pulldown_dis(&GPIO, g);
         }
     }
     int host_read() { if (s_.available() > 0) { last_ms_ = link_now_ms(); return s_.read(); } return -1; }
@@ -348,11 +330,11 @@ public:
     void host_flush() { for (int i = 0; i < 500 && tx_.queued(); i++) { tx_.pump(); if (tx_.queued()) vTaskDelay(1); } }
     void host_wait() { tx_.pump(); vTaskDelay(1); }
     bool host_alive() { return (uint32_t)(link_now_ms() - last_ms_) < kIdleMs; }
-    void esc_input(int c) { gpio_set_direction((gpio_num_t)p_.pin[c], GPIO_MODE_INPUT); }
-    void esc_output(int c) { gpio_set_direction((gpio_num_t)p_.pin[c], GPIO_MODE_INPUT_OUTPUT); }
-    void esc_hi(int c) { gpio_set_level((gpio_num_t)p_.pin[c], 1); }
-    void esc_lo(int c) { gpio_set_level((gpio_num_t)p_.pin[c], 0); }
-    bool esc_is_hi(int c) { return gpio_get_level((gpio_num_t)p_.pin[c]) != 0; }
+    void esc_input(int c) { gpio_ll_input_enable(&GPIO, p_.pin[c]); }
+    void esc_output(int c) { gpio_ll_input_enable(&GPIO, p_.pin[c]); gpio_ll_output_enable(&GPIO, p_.pin[c]); }
+    void esc_hi(int c) { gpio_ll_set_level(&GPIO, p_.pin[c], 1); }
+    void esc_lo(int c) { gpio_ll_set_level(&GPIO, p_.pin[c], 0); }
+    bool esc_is_hi(int c) { return gpio_ll_get_level(&GPIO, p_.pin[c]) != 0; }
     uint32_t micros() { return link_now_us(); }
     void lock() { portENTER_CRITICAL(&mux_); }
     void unlock() { portEXIT_CRITICAL(&mux_); }
