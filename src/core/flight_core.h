@@ -413,7 +413,7 @@ private:
             flip_ = false;
             if (!cfg.crashflip.auto_rearm) { arming_.force_disarm(AB_CRASHFLIP); armed_ = false; flip_ended = true; }
         }
-        o.arm_blockers = arming_.blockers() | (flip_ended ? AB_CRASHFLIP : 0u); o.arm_refused = arming_.refused();
+        o.arm_blockers = arming_.blockers() | (flip_ended ? AB_CRASHFLIP : AB_NONE); o.arm_refused = arming_.refused();
         o.stick[0] = cmd.roll; o.stick[1] = cmd.pitch; o.stick[2] = cmd.yaw; o.stick[3] = cmd.throttle_raw; o.throttle_low = cmd.throttle_low;
 
         FsInput fi;

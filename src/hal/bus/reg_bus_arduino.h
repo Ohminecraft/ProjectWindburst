@@ -24,7 +24,13 @@ public:
     bool write_buf(uint8_t, const uint8_t*, size_t) override { return false; }   // no I2C chip in the list needs a burst write
     bool is_spi() const override { return false; }
     bool command(uint8_t cmd) override { sel(); return b_->I2CWriteByte(cmd); }
-    bool command_read(uint8_t cmd, uint8_t* buf, size_t len) override { sel(); return len <= 255 && b_->I2CReadRegister(cmd, buf, (uint8_t)len); }
+    // Command chips (MS5611): the datasheet sequence is START addrW cmd STOP, then START addrR data STOP - no repeated start.
+    bool command_read(uint8_t cmd, uint8_t* buf, size_t len) override {
+        if (len > 255) return false;
+        sel();
+        if (addr_ >= 0) return b_->I2CWriteByte(cmd) && b_->I2CReceive((uint8_t)addr_, buf, len);
+        return b_->I2CReadRegister(cmd, buf, (uint8_t)len);      // no address bound: the bus' current one, with a restart
+    }
 private:
     void sel() { if (addr_ >= 0) b_->I2CSetAddress((uint8_t)addr_); }
     I2CBus* b_;

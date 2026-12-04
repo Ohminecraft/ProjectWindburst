@@ -65,6 +65,12 @@ inline uint32_t dshot_cycle_us(Protocol p, bool bidirectional) {
     return f + kDshotReplyDelayUs + dshot_reply_us(p) + dshot_idle_gap_us(p) + kDshotReplySlackUs;
 }
 
+// A port whose alarm_in() is the transmitters' own end-of-frame interrupt (not a timed alarm) says so with
+//   static constexpr bool kAlarmAtFrameEnd = true;
+// and on_alarm() then does not second-guess the time: the interrupt IS the end of the frame (dshot.h, RmtDirectPort).
+template <class P, class = void> struct AlarmAtFrameEnd { static constexpr bool value = false; };
+template <class P> struct AlarmAtFrameEnd<P, decltype((void)P::kAlarmAtFrameEnd)> { static constexpr bool value = P::kAlarmAtFrameEnd; };
+
 template <class Port>
 class DshotDirect {
 public:
@@ -123,7 +129,8 @@ public:
     // Timer interrupt: the frame is out, hand the line to the ESC.
     WB_FAST void on_alarm() {
         if (!pending_) return;
-        if ((uint32_t)(port_->micros() - t_tx_) < frame_us_) return;            // an old interrupt that arrives inside a new frame must not cut it
+        // a timed alarm that arrives inside a new frame must not cut it (an end-of-frame interrupt cannot: it is the frame's own end)
+        if (!AlarmAtFrameEnd<Port>::value && (uint32_t)(port_->micros() - t_tx_) < frame_us_) return;
         pending_ = false;
         for (int c = 0; c < count_; c++) { port_->rx_start(c); rx_on_[c] = true; }    // the line is still held high: no edge
         for (int c = 0; c < count_; c++) port_->release(c);
@@ -149,8 +156,12 @@ public:
         uint32_t w[kDshotTxWords];
         for (int b = 0; b < 16; b++) w[b] = rmt_word(sym[b].dur0, sym[b].lvl0, sym[b].dur1, sym[b].lvl1);
         w[16] = rmt_word(0, 1, 0, 1);
-        port_->drive(c); port_->listen(c); port_->rx_start(c);
-        port_->tx_load(c, w, kDshotTxWords); port_->tx_start(c);
+        port_->drive(c); port_->listen(c);
+        port_->tx_load(c, w, kDshotTxWords);                                   // (nothing here is time critical: the symbols are in the memory first)
+        // The receiver ends its capture when the line has been idle for 8 reply bits (21 us at DShot300, 11 us at DShot600). Started before
+        // the frame, it has to hear the first edge within that time: so the two starts are back to back, with nothing in between (this runs
+        // once at boot, from flash with a cold cache: any code between them can cost more than the idle threshold).
+        port_->rx_start(c); port_->tx_start(c);
         port_->delay_us(frame_us_ + kDshotSwitchMarginUs); port_->release(c);           // as in flight: the line is the ESC's 30 us after the frame
         port_->delay_us(kDshotReplyDelayUs + dshot_reply_us(proto_) + dshot_idle_gap_us(proto_));
         uint32_t rw[kLoopWords]; const int n = port_->rx_stop(c, rw, kLoopWords); words = n;      // (the ESC's answer may follow our frame in it: only the first 16 bits count)

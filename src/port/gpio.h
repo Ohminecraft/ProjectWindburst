@@ -49,6 +49,17 @@ inline bool adc_pin_ok(uint8_t p) {
     return pin_exists(p) && adc_oneshot_io_to_channel((int)p, &u, &c) == ESP_OK;
 }
 
+__attribute__((always_inline))
+static inline void gpio_ll_reset_pin(gpio_dev_t *hw, uint32_t gpio_num) {
+    gpio_ll_intr_disable(hw, gpio_num);
+    if (GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)gpio_num)) {
+        gpio_ll_pullup_en(hw, gpio_num);
+    }
+    gpio_ll_pulldown_dis(hw, gpio_num);
+    gpio_ll_input_disable(hw, gpio_num);
+    gpio_ll_output_disable(hw, gpio_num);
+}
+
 namespace adc_detail {
 constexpr int kUnits = 2, kChannels = 10;
 struct State {
@@ -113,3 +124,7 @@ inline uint32_t adc_read_mv(uint8_t p) { return (uint32_t)analogReadMilliVolts(p
 #endif
 
 } // namespace port
+
+#if WB_PLATFORM_ESP32
+using port::gpio_ll_reset_pin;
+#endif // WB_PLATFORM_ESP32

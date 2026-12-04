@@ -134,14 +134,12 @@ private:
 
 } // namespace rx
 
-#if (defined(ESP_PLATFORM) || defined(ARDUINO)) && !defined(ARDUINO_ARCH_STM32)          // (STM32: not yet - its SPIClass takes pins, not a bus number)
+#if WB_PLATFORM_ESP32 && !WB_PLATFORM_STM32          // (STM32: not yet - its SPIClass takes pins, not a bus number)
 #define WB_HAS_NRF24 1
 #include "../bus/bus_spi.h"
-#if defined(ESP_PLATFORM)
+#if WB_PLATFORM_ESP32
 #include "driver/gpio.h"
 #include "../../port/clock.h"
-#else
-#include <Arduino.h>
 #endif
 namespace nrf {
 // The radio on a board: SPI (8 MHz, mode 0) on its own pins + CSN / CE as plain GPIOs. The flight controller puts it on the
@@ -158,28 +156,16 @@ public:
         c.bus_clock_slow_hz = c.bus_clock_fast_hz = 8000000;
         c.spi_mode = 0;
         if (!spi_.SPIInit(c)) return false;
-#if defined(ESP_PLATFORM)
-        gpio_ll_intr_disable(&GPIO, ce);
-        if (GPIO_IS_VALID_OUTPUT_GPIO(ce)) {
-            gpio_ll_pullup_en(&GPIO, ce);
-        }
-        gpio_ll_pulldown_dis(&GPIO, ce);
-        gpio_ll_input_disable(&GPIO, ce);
-        gpio_ll_output_disable(&GPIO, ce);
-        gpio_ll_set_level(&GPIO, ce, 0);
-        gpio_ll_output_enable(&GPIO, ce);
-#else
-        pinMode(ce, OUTPUT); digitalWrite(ce, LOW);
+#if WB_PLATFORM_ESP32
+        gpio_ll_reset_pin(&GPIO, ce_);                                         // (takes the pin from the SPI output: plain GPIO from here on)
 #endif
         return true;
     }
     void select(bool on) override { spi_.SPISelect(on); }
     uint8_t xfer(uint8_t v) override { return spi_.SPITransferByte(v); }
     void ce(bool on) override {
-#if defined(ESP_PLATFORM)
+#if WB_PLATFORM_ESP32
         gpio_ll_set_level(&GPIO, ce_, on ? 1 : 0);
-#else
-        digitalWrite(ce_, on ? HIGH : LOW);
 #endif
     }
     uint32_t micros() override { return ::micros(); }

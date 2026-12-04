@@ -282,7 +282,7 @@ public:
         } else if (plan.gps >= 0 || !s.sensors.gps_enabled) {
             status.gps = gnss.begin(*uarts[plan.gps >= 0 ? plan.gps : 1]);        // (disabled: begin() only says so)
             if (s.sensors.gps_enabled) port_use_.set(app::PF_GPS, plan.gps >= 0 ? plan.gps : 1, status.gps);
-            say(status.gps, "gps", "started", gnss.failReason(), "%s %lu baud", uname[plan.gps >= 0 ? plan.gps : 1], (unsigned long)gnss.config().baud);
+            say(status.gps, "gps", "started", gnss.failReason(), "GPS/GNSS on %s %lu baud", uname[plan.gps >= 0 ? plan.gps : 1], (unsigned long)gnss.config().baud);
         } else { status.gps = false; say(false, "gps", "", "no UART has the function GPS in the serial ports table (Pins and ports tab)", ""); }
         if (!use_external_rc) {
             const rx::Protocol rp = rxp_;
@@ -739,16 +739,12 @@ public:
         if (mav_on_) mav_send(now_ms);                                                     // (outside the lock: the state was copied under it)
         if (osd_uart_) osd_send(now_ms);
         if (restart) {
-#if defined(ESP_PLATFORM)
-            vTaskDelay(pdMS_TO_TICKS(20));
+#if WB_PLATFORM_ESP32
+            delay(20);
             esp_restart();
 #else
             delay(20);
-#if WB_PLATFORM_STM32
             NVIC_SystemReset();
-#else
-            ESP.restart();
-#endif
 #endif
         }
     }
@@ -1594,7 +1590,7 @@ private:
         tel_.motor_beeping = motor_beeper.current() == beep::NO_MODE ? 0 : (uint8_t)(motor_beeper.current() + 1);
         for (int i = 0; i < 8; i++) {
             const motor::MotorTelemetry t = mm.telemetry(i, now_ms);
-            tel_.rpm[i] = t.rpm; tel_.esc_err_pct[i] = t.error_pct; tel_.esc_temp[i] = t.temp_c; tel_.esc_amps[i] = t.amps;
+            tel_.rpm[i] = t.rpm; tel_.esc_err_pct[i] = tel_.bidir_state != wbp::BIDIR_STATE_UNAVAILABLE ? t.error_pct : 100; tel_.esc_temp[i] = t.temp_c; tel_.esc_amps[i] = t.amps;
         }
         const float* b = mag.board(); for (int i = 0; i < 3; i++) tel_.mag[i] = b[i];
         { const BaroSensor& bu = baro_sel_.in_use() == 1 ? baro2 : baro; tel_.baro_alt = baro_sel_.in_use() >= 0 ? baro_alt_ : baro.altitudeM(); tel_.baro_pa = bu.pressurePa(); tel_.temp_c = bu.tempC(); } tel_.range_m = sonar.valid(now_ms) ? sonar.heightM() : 0.0f;

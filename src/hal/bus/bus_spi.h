@@ -116,9 +116,8 @@ public:
 #endif
             if (h.hw) {
                 const spi_host_device_t id = hostId();
-                PERIPH_RCC_ATOMIC() {
-                    spi_ll_enable_bus_clock(id, false);
-                }
+                int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+                spi_ll_enable_bus_clock(id, false);
             }
             h = HostState{};
             gpio_reset_pin((gpio_num_t)_sck);
@@ -333,10 +332,9 @@ private:
         h = HostState{};
         h.idx = hostIdx();
         h.hw = SPI_LL_GET_HW(id);
-        PERIPH_RCC_ATOMIC() {
-            spi_ll_enable_bus_clock(id, true);
-            spi_ll_reset_register(id);
-        }
+        int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+        spi_ll_enable_bus_clock(id, true);
+        spi_ll_reset_register(id);
         spi_ll_master_init(h.hw);
         h.hw->user.doutdin = 1;
         h.hw->user.usr_miso = 1;

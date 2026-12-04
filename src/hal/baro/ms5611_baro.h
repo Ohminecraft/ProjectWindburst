@@ -62,17 +62,26 @@ public:
     explicit Ms5611Baro(AgRegBus& bus) : bus_(bus) {}
     const char* name() const override { return "MS5611"; }
 
-    // Reset and PROM: the detection (BaroSensor) and the start of init.
+    // Reset and PROM: the detection (BaroSensor) and the start of init. Up to 3 tries: after the reset the chip does not ACK for 2.8 ms
+    // (20 ms here: some chips need more than the datasheet 2.8 ms; also covers a coarse RTOS tick). probeStage(): 0 ok, 1 reset NACK, 2 PROM read failed, 3 PROM CRC bad.
     bool probe() {
-        if (!bus_.command(CMD_RESET)) return false;
-        ag_delay_ms(3);
-        for (int i = 0; i < 8; i++) {
-            uint8_t b[2];
-            if (!bus_.command_read((uint8_t)(CMD_PROM + 2 * i), b, 2)) return false;
-            prom_.w[i] = (uint16_t)((b[0] << 8) | b[1]);
+        stage_ = 1;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (!bus_.command(CMD_RESET)) { stage_ = 1; ag_delay_ms(5); continue; }
+            ag_delay_ms(20);
+            bool ok = true;
+            for (int i = 0; i < 8 && ok; i++) {
+                uint8_t b[2] = {0, 0};
+                ok = bus_.command_read((uint8_t)(CMD_PROM + 2 * i), b, 2);
+                prom_.w[i] = (uint16_t)((b[0] << 8) | b[1]);
+            }
+            if (!ok) { stage_ = 2; continue; }
+            if (ms5611::prom_ok(prom_)) { stage_ = 0; return true; }
+            stage_ = 3;
         }
-        return ms5611::prom_ok(prom_);
+        return false;
     }
+    uint8_t probeStage() const { return stage_; }
     bool init(const BaroInitConfig&) override {
         ok_ = false; state_ = State::IDLE; errors_ = 0; n_ = 0;
         if (!probe()) return false;
@@ -145,7 +154,7 @@ private:
     AgRegBus& bus_;
     ms5611::Prom prom_{};
     uint32_t d2_ = 0, t0_ = 0, n_ = 0;
-    uint8_t errors_ = 0;
+    uint8_t errors_ = 0, stage_ = 1;
     State state_ = State::IDLE;
     bool ok_ = false;
 };

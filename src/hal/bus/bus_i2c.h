@@ -68,14 +68,15 @@ public:
         _cyclesPerBit = (kCpuHz / config.bus_clock_speed) * 2 + 1;
 
         const int port = (int)_port;
-        PERIPH_RCC_ATOMIC() {
-            i2c_ll_enable_bus_clock(port, true);
-            i2c_ll_reset_register(port);
-            i2c_hal_init(&_hal, port);
-        }
-        _hw = _hal.dev;
+        _hw = I2C_LL_GET_HW(port);
+
+        int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+        i2c_ll_enable_bus_clock(port, true);
+        i2c_ll_reset_register(port);
+
         routePin(config.ioSdaGpio, i2c_periph_signal[port].sda_out_sig, i2c_periph_signal[port].sda_in_sig);
         routePin(config.ioSclGpio, i2c_periph_signal[port].scl_out_sig, i2c_periph_signal[port].scl_in_sig);
+
         _sda = config.ioSdaGpio;
         _scl = config.ioSclGpio;
         configure();
@@ -87,12 +88,11 @@ public:
     void end() {
         if (!_up) return;
         _up = false;
-        i2c_ll_disable_intr_mask(_hw, I2C_LL_INTR_MASK);
-        i2c_ll_clear_intr_mask(_hw, I2C_LL_INTR_MASK);
-        PERIPH_RCC_ATOMIC() {
-            i2c_hal_deinit(&_hal);
-            i2c_ll_enable_bus_clock((int)_port, false);
-        }
+        i2c_ll_disable_intr_mask(_hw, 0xFFFFFFFF);
+        i2c_ll_clear_intr_mask(_hw, 0xFFFFFFFF);
+        int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+        i2c_ll_enable_controller_clock(_hw, false);
+        i2c_ll_enable_bus_clock((int)_port, false);
         _hw = nullptr;
         gpio_reset_pin((gpio_num_t)_sda);
         gpio_reset_pin((gpio_num_t)_scl);
@@ -137,6 +137,11 @@ public:
         return _port;
     }
 
+    // Diagnostics: the result of the last transfer (0 ok, 1 NACK, 2 bus error / timeout / short read, 3 bus busy, 5 not initialised),
+    // and the levels of the two lines (bit 0 SDA, bit 1 SCL): both 1 when the bus is idle with its pull-ups; a 0 is a short or a stuck device.
+    uint8_t I2CLastError() const { return _lastErr; }
+    uint8_t I2CLineLevels() const { return _up ? (uint8_t)((gpio_ll_get_level(&GPIO, _sda) ? 1 : 0) | (gpio_ll_get_level(&GPIO, _scl) ? 2 : 0)) : 0; }
+
 private:
 #if defined(SOC_HP_I2C_NUM)
     static constexpr int kPorts = SOC_HP_I2C_NUM;                // (the LP I2C of the C5 / C6 is not driven by this class)
@@ -155,11 +160,12 @@ private:
     static void routePin(uint8_t pin, uint32_t sigOut, uint32_t sigIn)
     {
         esp_rom_gpio_pad_select_gpio(pin);
-        gpio_ll_set_level(&GPIO, pin, 1);
+        gpio_ll_set_level(&GPIO, pin, 1);                        // released before the output is enabled: no glitch on the bus
+        gpio_ll_output_enable(&GPIO, pin);                       // as Betaflight's bus_i2c_esp32.c: the pin must be able to drive low
         gpio_ll_input_enable(&GPIO, pin);
         gpio_ll_od_enable(&GPIO, pin);
-        gpio_ll_pullup_en(&GPIO, pin);
         gpio_ll_pulldown_dis(&GPIO, pin);
+        gpio_ll_pullup_en(&GPIO, pin);
         esp_rom_gpio_connect_out_signal(pin, sigOut, false, false);
         esp_rom_gpio_connect_in_signal(pin, sigIn, false);
     }
@@ -167,25 +173,27 @@ private:
     // Controller reset and set up as a master at the configured clock (also the way back from a stuck bus).
     void configure()
     {
-        const int port = (int)_port;
-        PERIPH_RCC_ATOMIC() {
-            i2c_ll_reset_register(port);
-        }
-        i2c_hal_master_init(&_hal);
-        PERIPH_RCC_ATOMIC() {
-            i2c_ll_set_source_clk(_hw, I2C_CLK_SRC_DEFAULT);
-            i2c_hal_set_bus_timing(&_hal, (int)_config.bus_clock_speed, I2C_CLK_SRC_DEFAULT, (int)_srcHz);
-        }
-        i2c_hal_master_set_scl_timeout_val(&_hal, kSclTimeoutUs, _srcHz);
+        i2c_ll_set_mode(_hw, I2C_BUS_MODE_MASTER);
+        i2c_ll_enable_pins_open_drain(_hw, true);                // (set explicitly, as Betaflight does)
+        i2c_ll_enable_arbitration(_hw, true);
+        i2c_ll_set_source_clk(_hw, I2C_CLK_SRC_DEFAULT);
+        i2c_ll_enable_controller_clock(_hw, true);
+
+        i2c_hal_clk_config_t clkConfig;
+        i2c_ll_master_cal_bus_clk(_srcHz, _config.bus_clock_speed, &clkConfig);
+        i2c_ll_master_set_bus_timing(_hw, &clkConfig);
         i2c_ll_master_set_fractional_divider(_hw, 0, 0);
+
         i2c_ll_master_set_filter(_hw, 7);                        // glitch filter, as the driver's default config
         i2c_ll_enable_fifo_mode(_hw, true);
-        i2c_ll_disable_intr_mask(_hw, I2C_LL_INTR_MASK);
-        i2c_ll_clear_intr_mask(_hw, I2C_LL_INTR_MASK);
-        i2c_ll_update(_hw);
+
+        i2c_ll_disable_intr_mask(_hw, 0xFFFFFFFF);
+        i2c_ll_clear_intr_mask(_hw, 0xFFFFFFFF);
+
         i2c_ll_txfifo_rst(_hw);
         i2c_ll_rxfifo_rst(_hw);
-        i2c_ll_enable_intr_mask(_hw, I2C_LL_MASTER_EVENT_INTR);  // (only the status bits: no interrupt is allocated, the wait polls them)
+
+        i2c_ll_update(_hw);
     }
 
     static WB_FAST i2c_ll_hw_cmd_t cmdOf(uint8_t op, uint8_t n = 0, bool ackCheck = false, uint8_t ackVal = 0)
@@ -201,48 +209,109 @@ private:
     }
 
     // Start the run that is loaded (commands and FIFO) and wait for its end: the STOP when `stop`, else the END command.
-    WB_FAST Result run(bool stop, uint32_t wireBits)
+    WB_FAST Result run(bool stop, uint32_t wireBits, uint32_t cmdIdx)
     {
-        i2c_dev_t* hw = _hw;
-        i2c_ll_clear_intr_mask(hw, I2C_LL_INTR_MASK);
-        i2c_ll_update(hw);
-        i2c_ll_start_trans(hw);
+        i2c_ll_update(_hw);
+        i2c_ll_start_trans(_hw);
+
         const uint32_t limit = wireBits * _cyclesPerBit + kSlackCycles;
         const uint32_t t0 = esp_cpu_get_cycle_count();
-        for (;;) {
-            uint32_t st;
-            i2c_ll_get_intr_mask(hw, &st);
-            if (st) {
-                i2c_intr_event_t ev;
-                i2c_ll_master_get_event(hw, &ev);
-                if (ev == I2C_INTR_EVENT_NACK) return kNack;
-                if (ev == I2C_INTR_EVENT_TOUT || ev == I2C_INTR_EVENT_ARBIT_LOST) return kBus;
-                if (stop ? (ev == I2C_INTR_EVENT_TRANS_DONE) : (ev == I2C_INTR_EVENT_END_DET)) return kOk;
-            }
+        // The RAW status (int_raw), as Betaflight's bus_i2c_esp32.c does: it shows the events whatever the interrupt mask is, so no
+        // interrupt has to be enabled (i2c_ll_get_intr_mask would read the masked one, int_status, and stay 0 with every bit masked).
+        const uint32_t doneBit = stop ? (uint32_t)I2C_LL_INTR_MST_COMPLETE : (uint32_t)I2C_LL_INTR_END_DETECT;
+        while (!i2c_ll_master_is_cmd_done(_hw, cmdIdx) /* wait */) {
+            const uint32_t st = _hw->int_raw.val;
+            if (st & I2C_LL_INTR_ARBITRATION) return kBus;
+            if (st & I2C_LL_INTR_NACK) return kNack;
+            if (st & I2C_LL_INTR_TIMEOUT) return kBus;
+            if (st & doneBit) return kOk;
             if ((uint32_t)(esp_cpu_get_cycle_count() - t0) > limit) return kBus;
         }
+        return kOk;
     }
 
-    // After a NACK the controller stops where it was: end the transaction with a STOP of our own.
+    // After a NACK the controller stops where it was: end the transaction with a STOP of our own, then bring its state machine and
+    // FIFOs back to idle (without that, the transfer that follows a NACK on the address byte - a probe of an empty address - fails too).
     WB_FAST void abortWithStop()
     {
         i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_STOP), 0);
-        if (run(true, 40) != kOk) recover();
+        run(true, 40, 0);                                           // (whatever it reports: the bus has seen its STOP, the controller is reset next)
+        busFree();
+        recover();                                               // the controller is left half-way by the NACK: a full reset, as at the start
     }
 
-    // A bus that does not answer: the controller is reset and set up again.
+    // A bus that does not answer, or a NACK: the master state machine and all the registers of the controller are reset, then it is set up
+    // again (the pins stay routed).
     void recover()
     {
+        int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
+        i2c_ll_master_fsm_rst(_hw);
+        i2c_ll_reset_register((int)_port);
         configure();
+    }
+
+    // The bus is idle again (the controller's own flag), bounded by the 3 ms of slack.
+    WB_FAST bool busFree()
+    {
+        const uint32_t t0 = esp_cpu_get_cycle_count();
+        while (i2c_ll_is_bus_busy(_hw)) {
+            if ((uint32_t)(esp_cpu_get_cycle_count() - t0) > kSlackCycles) return false;
+        }
+        return true;
+    }
+
+    // The common case, the way Betaflight's bus_i2c_esp32.c does it: ONE run with the whole transaction loaded at once (TX FIFO first,
+    // then the commands): START, addr+W, out..., [RESTART, addr+R, in...], STOP. Up to kFifo-2 bytes out and kFifo in.
+    WB_FAST bool xferOne(uint8_t addr, const uint8_t* out, size_t nOut, uint8_t* in, size_t nIn)
+    {
+        i2c_ll_txfifo_rst(_hw);
+        i2c_ll_rxfifo_rst(_hw);
+        i2c_ll_clear_intr_mask(_hw, 0xFFFFFFFF);
+
+        uint8_t tx[kFifo];
+        uint32_t tn = 0, ci = 0, bits = 10;
+        if (nOut) {
+            tx[tn++] = (uint8_t)(addr << 1);
+            memcpy(tx + tn, out, nOut);
+            tn += (uint32_t)nOut;
+            i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+            i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_WRITE, (uint8_t)tn, true), ci++);
+            bits += tn * 9;
+        }
+        if (nIn) {
+            tx[tn++] = (uint8_t)((addr << 1) | 1);
+            i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+            i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_WRITE, 1, true), ci++);
+            if (nIn > 1) i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)(nIn - 1), false, 0), ci++);
+            i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_READ, 1, false, 1), ci++);      // the last byte is NACKed
+            bits += 9 + (uint32_t)nIn * 9;
+        }
+        i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_STOP), ci++);
+        i2c_ll_write_txfifo(_hw, tx, (uint8_t)tn);
+
+        const Result r = run(true, bits, ci - 1);
+        if (r != kOk) return fail(r);
+        if (nIn) {
+            uint32_t got = 0;
+            i2c_ll_get_rxfifo_cnt(_hw, &got);
+            if (got != nIn) { _lastErr = 2; recover(); return false; }
+            i2c_ll_read_rxfifo(_hw, in, (uint8_t)nIn);
+        }
+        _lastErr = 0;
+        return true;
     }
 
     // `nOut` bytes out, then (after a RESTART) `nIn` bytes in, to the device `addr`. Either may be 0, not both.
     WB_FAST bool xfer(uint8_t addr, const uint8_t* out, size_t nOut, uint8_t* in, size_t nIn)
     {
-        if (!_up) return false;
-        i2c_dev_t* hw = _hw;
-        i2c_ll_txfifo_rst(hw);
-        i2c_ll_rxfifo_rst(hw);
+        if (!_up) { _lastErr = 5; return false; }
+        if (!busFree()) { _lastErr = 3; recover(); return false; }
+        if (nOut <= kFifo - 2 && nIn <= kFifo) return xferOne(addr, out, nOut, in, nIn);   // what fits in one run
+        
+        i2c_ll_txfifo_rst(_hw);
+        i2c_ll_rxfifo_rst(_hw);
+        i2c_ll_clear_intr_mask(_hw, 0xFFFFFFFF);
+
         size_t wo = 0, ro = 0;
         bool wStarted = false, rStarted = false;
         for (;;) {
@@ -252,7 +321,7 @@ private:
             uint32_t bits = 10;                                  // wire time of the run in bits (start + stop and some)
             if (wo < nOut) {
                 if (!wStarted) {
-                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+                    i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
                     tx[tn++] = (uint8_t)(addr << 1);
                     wStarted = true;
                 }
@@ -260,27 +329,27 @@ private:
                 memcpy(tx + tn, out + wo, k);
                 tn += (uint32_t)k;
                 wo += k;
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_WRITE, (uint8_t)tn, true), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_WRITE, (uint8_t)tn, true), ci++);
                 bits += tn * 9;
                 if (wo < nOut || (nIn && tn + 1 > kFifo)) {      // more to write, or no room for the read address: hold the bus (END)
-                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_END), ci++);
-                    i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
-                    const Result r = run(false, bits);
+                    i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_END), ci++);
+                    i2c_ll_write_txfifo(_hw, tx, (uint8_t)tn);
+                    const Result r = run(false, bits, ci - 1);
                     if (r != kOk) return fail(r);
                     continue;
                 }
                 if (!nIn) {                                      // a write and nothing after it
-                    i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_STOP), ci++);
-                    i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
-                    const Result r = run(true, bits);
+                    i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_STOP), ci++);
+                    i2c_ll_write_txfifo(_hw, tx, (uint8_t)tn);
+                    const Result r = run(true, bits, ci - 1);
                     return r == kOk ? true : fail(r);
                 }
             }
             // the read: RESTART, the address with the read bit, the bytes
             if (!rStarted) {
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_RESTART), ci++);
                 tx[tn++] = (uint8_t)((addr << 1) | 1);
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_WRITE, 1, true), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_WRITE, 1, true), ci++);
                 bits += 9;
                 rStarted = true;
             }
@@ -288,21 +357,21 @@ private:
             const size_t k = (remaining < kFifo) ? remaining : kFifo;
             const bool last = (k == remaining);
             if (last) {
-                if (k > 1) i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)(k - 1), false, 0), ci++);
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, 1, false, 1), ci++);   // the last byte is NACKed
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_STOP), ci++);
+                if (k > 1) i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)(k - 1), false, 0), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_READ, 1, false, 1), ci++);   // the last byte is NACKed
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_STOP), ci++);
             } else {
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)k, false, 0), ci++);
-                i2c_ll_master_write_cmd_reg(hw, cmdOf(I2C_LL_CMD_END), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_READ, (uint8_t)k, false, 0), ci++);
+                i2c_ll_master_write_cmd_reg(_hw, cmdOf(I2C_LL_CMD_END), ci++);
             }
             bits += (uint32_t)k * 9;
-            if (tn) i2c_ll_write_txfifo(hw, tx, (uint8_t)tn);
-            const Result r = run(last, bits);
+            if (tn) i2c_ll_write_txfifo(_hw, tx, (uint8_t)tn);
+            const Result r = run(last, bits, ci - 1);
             if (r != kOk) return fail(r);
             uint32_t got = 0;
-            i2c_ll_get_rxfifo_cnt(hw, &got);
+            i2c_ll_get_rxfifo_cnt(_hw, &got);
             if (got != k) { recover(); return false; }
-            i2c_ll_read_rxfifo(hw, in + ro, (uint8_t)k);
+            i2c_ll_read_rxfifo(_hw, in + ro, (uint8_t)k);
             ro += k;
             if (last) return true;
         }
@@ -310,15 +379,16 @@ private:
 
     WB_FAST bool fail(Result r)
     {
+        _lastErr = (r == kNack) ? 1 : 2;
         if (r == kNack) abortWithStop(); else recover();
         return false;
     }
 
-    i2c_hal_context_t _hal{};
     i2c_dev_t* _hw = nullptr;
-    uint32_t _srcHz = 0;
     uint32_t _cyclesPerBit = 0;
+    uint32_t _srcHz = 0;                                         // the frequency of the controller's source clock (the bit timing is computed from it)
     bool _up = false;
+    uint8_t _lastErr = 0;
     uint8_t _sda = 0, _scl = 0;
     I2CBus_config_t _config{};
     uint8_t _addr = 0;

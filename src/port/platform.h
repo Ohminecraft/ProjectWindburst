@@ -94,6 +94,7 @@
 #include "sys/stat.h"
 
 #include "hal/gpio_ll.h"
+#include "hal/adc_ll.h"
 #include "hal/rmt_ll.h"
 #include "hal/spi_ll.h"
 #include "hal/ledc_ll.h"

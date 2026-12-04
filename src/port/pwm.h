@@ -51,6 +51,7 @@ inline void ledc_init() {
     int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
     ledc_ll_enable_bus_clock(0, true);
     ledc_ll_reset_register(0);
+    
     ledc_ll_set_slow_clk_sel(&LEDC, LEDC_SLOW_CLK_APB);       // without a source the low-speed timers do not count at all
     done = true;
 }

@@ -310,19 +310,13 @@ public:
     EspEscPort(WbStream& s, app::QueuedTransport& tx, const EscPins& p) : s_(s), tx_(tx), p_(p) { last_ms_ = link_now_ms(); }
     void begin() {
         for (int i = 0; i < p_.n; i++) {
-            const uint8_t g = p_.pin[i];
-            gpio_ll_intr_disable(&GPIO, g);
-            if (GPIO_IS_VALID_OUTPUT_GPIO(g)) {
-                gpio_ll_pullup_en(&GPIO, g);
-            }
-            gpio_ll_pulldown_dis(&GPIO, g);
-            gpio_ll_input_disable(&GPIO, g);
-            gpio_ll_output_disable(&GPIO, g);
-            esp_rom_gpio_connect_out_signal(g, SIG_GPIO_OUT_IDX, false, false); // (takes the pin from the RMT / LEDC output: plain GPIO from here on)
-            gpio_ll_set_level(&GPIO, g, 1);
-            gpio_ll_input_enable(&GPIO, g);
-            if (p_.pullup) gpio_ll_pullup_en(&GPIO, g); else gpio_ll_pullup_dis(&GPIO, g);
-            gpio_ll_pulldown_dis(&GPIO, g);
+            gpio_ll_reset_pin(&GPIO, p_.pin[i]);                                // (takes the pin from the RMT / LEDC output: plain GPIO from here on)
+            esp_rom_gpio_connect_out_signal(p_.pin[i], SIG_GPIO_OUT_IDX, false, false);
+            gpio_ll_set_level(&GPIO, p_.pin[i], 1);
+            gpio_ll_input_enable(&GPIO, p_.pin[i]);
+            gpio_ll_output_disable(&GPIO, p_.pin[i]);
+            if (p_.pullup) gpio_ll_pullup_en(&GPIO, p_.pin[i]); else gpio_ll_pullup_dis(&GPIO, p_.pin[i]);
+            gpio_ll_pulldown_dis(&GPIO, p_.pin[i]);
         }
     }
     int host_read() { if (s_.available() > 0) { last_ms_ = link_now_ms(); return s_.read(); } return -1; }
@@ -330,7 +324,7 @@ public:
     void host_flush() { for (int i = 0; i < 500 && tx_.queued(); i++) { tx_.pump(); if (tx_.queued()) vTaskDelay(1); } }
     void host_wait() { tx_.pump(); vTaskDelay(1); }
     bool host_alive() { return (uint32_t)(link_now_ms() - last_ms_) < kIdleMs; }
-    void esc_input(int c) { gpio_ll_input_enable(&GPIO, p_.pin[c]); }
+    void esc_input(int c) { gpio_ll_output_disable(&GPIO, p_.pin[c]); gpio_ll_input_enable(&GPIO, p_.pin[c]); }
     void esc_output(int c) { gpio_ll_input_enable(&GPIO, p_.pin[c]); gpio_ll_output_enable(&GPIO, p_.pin[c]); }
     void esc_hi(int c) { gpio_ll_set_level(&GPIO, p_.pin[c], 1); }
     void esc_lo(int c) { gpio_ll_set_level(&GPIO, p_.pin[c], 0); }

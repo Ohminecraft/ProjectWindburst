@@ -33,14 +33,14 @@ extern "C" { extern volatile uint32_t wb_rmt_mem[] __asm__("RMTMEM"); }
 // ============================================================================
 // DShot150/300/600/1200 and ProShot1000 on the ESP32-S3 RMT peripheral, register level (the way Betaflight's ESP32 port does it).
 // There is no ESP-IDF RMT or gptimer driver in the loop at all: this class owns the RMT block (bus clock, reset, clock source,
-// per-channel divider, memory blocks, idle level), routes the pins through the GPIO matrix itself and runs one timer-group timer
-// with its own interrupt. Each cycle the symbols are written straight into the RMT memory and all transmitters are started back
-// to back: about 10 us per cycle for 4 motors. Bidirectional DShot: the pin is push-pull while the frame goes out, a timer
-// interrupt right after the last bit turns it into an input and starts the receiver (see dshot_direct.h).
+// per-channel divider, memory blocks, idle level), routes the pins through the GPIO matrix itself and owns the RMT interrupt
+// (the end of the last transmitter's frame). Each cycle the symbols are written straight into the RMT memory and all transmitters are started back
+// to back: about 10 us per cycle for 4 motors. Bidirectional DShot: the pin is push-pull while the frame goes out, the RMT
+// end-of-frame interrupt right after the last bit turns it into an input and starts the receiver (see dshot_direct.h).
 // One TX channel per motor (ESP32-S3: 4 TX + 4 RX => max 4 DShot motors; hexa/octo need a parallel-output backend).
 //
 // This class takes over the whole RMT peripheral (it resets it at begin()): nothing else may use RMT while it is running
-// (no rmtInit / neopixelWrite / led_strip / IR in the same firmware), and the timer group timer kTimerGroup/kTimerIdx must be free.
+// (no rmtInit / neopixelWrite / led_strip / IR in the same firmware); this class alone uses the RMT interrupt source.
 //
 // NOT yet confirmed on hardware: the DIRECT path, and with it bidirectional DShot.
 // ============================================================================
@@ -52,9 +52,8 @@ public:
     // where a receive channel's memory block and signal sit in the group: the S3 has 4 transmit-only channels and then 4
     // receive-only ones (receive channel r = block r + 4); the plain ESP32's 8 channels each do both (r = block r).
     static constexpr int kRxOffset = RMT_LL_GET(CHANS_PER_INST) - RMT_LL_GET(TX_CANDIDATES_PER_INST);
-    // the one-shot timer of the bidirectional turn-around. Group 1 / timer 0: group 0 is usually what Arduino hw timers pick first.
-    static constexpr int kTimerGroup = 1;
-    static constexpr int kTimerIdx = 0;
+    // The bidirectional turn-around is not timed: it starts from the last transmitter's own end-of-frame interrupt (alarm_in()).
+    static constexpr bool kAlarmAtFrameEnd = true;
     typedef void (*AlarmFn)(void*);
 
     bool begin(const uint8_t* pins, int count, bool bidir, motor::Protocol proto, AlarmFn fn, void* arg, bool pullup = true) {
@@ -85,13 +84,14 @@ public:
     esp_err_t failErr() const { return fail_err_; }
     uint32_t tick_hz() const { return tick_hz_; }
 
-    // One shot: counter back to 0 (the reload value is 0, set once), alarm at `us`, armed. The hardware disarms the alarm when it
-    // fires (auto reload is off), the interrupt only has to be cleared.
-    WB_FAST void alarm_in(uint32_t us) {
-        auto* h = timg();
-        timer_ll_trigger_soft_reload(h, kTimerIdx);
-        timer_ll_set_alarm_value(h, kTimerIdx, us);
-        timer_ll_enable_alarm(h, kTimerIdx, true);
+    // The turn-around: arms the end-of-frame interrupt of the LAST transmitter started (send() starts them in channel order, and
+    // all frames are the same length, so it finishes last). The interrupt fires when its end mark has been sent - the frame's real end,
+    // not a time computed from a clock read a few microseconds after the start - and is one-shot: on_rmt() switches it off again.
+    // `us` is not used (the PC model of the port still takes a time). The flag is cleared here, long before the frame can end (>= 16 us).
+    WB_FAST void alarm_in(uint32_t) {
+        const uint32_t m = RMT_LL_EVENT_TX_DONE(tx_id_[count_ - 1]);
+        rmt_ll_clear_interrupt_status(&RMT, m);
+        rmt_ll_enable_interrupt(&RMT, m, true);
     }
     // Talking: the transmitter's signal routed to the pad again (as esp-fc EscDriverEsp32::enableTx does), output on. Listening:
     // output off. The output enable is the GPIO_ENABLE bit (OEN_SEL = 1), so gpio_ll_output_disable() really lets go of the line.
@@ -133,25 +133,13 @@ public:
     }
 
 private:
-    static constexpr uint32_t kTimerHz = 1000000;                        // 1 us per count: alarm_in() takes microseconds
-
-    // (an explicit return type: with `auto*` the uses above this line, in alarm_in(), do not compile)
-#ifdef TIMER_LL_GET_HW
-    static inline __attribute__((always_inline)) timg_dev_t* timg() { return TIMER_LL_GET_HW(kTimerGroup); }
-#else
-    static inline __attribute__((always_inline)) timg_dev_t* timg() { return kTimerGroup == 0 ? &TIMERG0 : &TIMERG1; }
-#endif
-
-    // interrupt matrix source of that timer's alarm (replaces timer_group_periph_signals[].timer_irq_id[]; S3 / classic ESP32 names)
-    static constexpr int timer_irq_source() {
-        return kTimerGroup == 0 ? (kTimerIdx == 0 ? ETS_TG0_T0_LEVEL_INTR_SOURCE : ETS_TG0_T1_LEVEL_INTR_SOURCE)
-                                : (kTimerIdx == 0 ? ETS_TG1_T0_LEVEL_INTR_SOURCE : ETS_TG1_T1_LEVEL_INTR_SOURCE);
-    }
-
     // Level 3 C interrupt, in IRAM (ESP_INTR_FLAG_IRAM): the flash cache may be off. fn_ must be IRAM too.
-    static void IRAM_ATTR on_timer(void* user) {
+    // Only the end-of-frame bit of the last transmitter is ever enabled (alarm_in()), so this runs once per frame.
+    static void IRAM_ATTR on_rmt(void* user) {
         RmtDirectPort* p = (RmtDirectPort*)user;
-        timer_ll_clear_intr_status(timg(), TIMER_LL_EVENT_ALARM(kTimerIdx));
+        const uint32_t m = RMT_LL_EVENT_TX_DONE(p->tx_id_[p->count_ - 1]);
+        rmt_ll_enable_interrupt(&RMT, m, false);                  // one shot
+        rmt_ll_clear_interrupt_status(&RMT, m);
         p->fn_(p->arg_);
     }
 
@@ -187,51 +175,30 @@ private:
         up_ = false;
     }
 
-    // ---- the one-shot timer: a bare timer group timer, no gptimer driver ----
-    // The timer group is NOT reset here: TIMG0/TIMG1 also hold the watchdogs (task WDT, interrupt WDT). Every register the alarm
-    // needs is written below, so nothing depends on the old state.
-    bool timer_up() {
-        auto* h = timg();
-        uint32_t src_hz = 0;
-        if ((fail_err_ = esp_clk_tree_src_get_freq_hz((soc_module_clk_t)GPTIMER_CLK_SRC_DEFAULT, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &src_hz)) != ESP_OK) {
-            fail_step_ = "timer clock frequency"; return false;
+    // ---- the end-of-frame interrupt: the RMT block's own interrupt source, only the last transmitter's "done" bit is ever enabled ----
+    // (Level 3: ahead of UART / SPI / USB, the ESC answers 30 us after the frame.) No timer group is used any more.
+    bool irq_up() {
+        const uint32_t m = RMT_LL_EVENT_TX_DONE(tx_id_[count_ - 1]);
+        rmt_ll_enable_interrupt(&RMT, m, false);
+        rmt_ll_clear_interrupt_status(&RMT, m);
+        if ((fail_err_ = esp_intr_alloc(ETS_RMT_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3 | ESP_INTR_FLAG_IRAM, on_rmt, this, &intr_)) != ESP_OK) {
+            fail_step_ = "esp_intr_alloc (RMT)"; return false;
         }
-        const uint32_t div = src_hz / kTimerHz;
-        if (div < 2 || div > 65536) { fail_step_ = "timer prescaler"; fail_err_ = ESP_ERR_NOT_SUPPORTED; return false; }
-        
-        timer_ll_enable_counter(h, kTimerIdx, false);
-        timer_ll_enable_alarm(h, kTimerIdx, false);
-        timer_ll_enable_intr(h, TIMER_LL_EVENT_ALARM(kTimerIdx), false);
-        timer_ll_clear_intr_status(h, TIMER_LL_EVENT_ALARM(kTimerIdx));
-        timer_ll_set_clock_source(kTimerGroup, kTimerIdx, GPTIMER_CLK_SRC_DEFAULT);
-        timer_ll_enable_clock(kTimerGroup, kTimerIdx, true);
-        timer_ll_set_clock_prescale(h, kTimerIdx, div);
-        timer_ll_set_count_direction(h, kTimerIdx, GPTIMER_COUNT_UP);
-        timer_ll_enable_auto_reload(h, kTimerIdx, false);          // one shot
-        timer_ll_set_reload_value(h, kTimerIdx, 0);                // alarm_in() only has to trigger the reload
-        timer_ll_trigger_soft_reload(h, kTimerIdx);
-        if ((fail_err_ = esp_intr_alloc(timer_irq_source(), ESP_INTR_FLAG_LEVEL3 | ESP_INTR_FLAG_IRAM, on_timer, this, &intr_)) != ESP_OK) {
-            fail_step_ = "esp_intr_alloc (timer)"; return false;   // level 3: ahead of UART / SPI / USB, the ESC answers 30 us after the frame
-        }
-        timer_ll_enable_intr(h, TIMER_LL_EVENT_ALARM(kTimerIdx), true);
-        timer_ll_enable_counter(h, kTimerIdx, true);
-        timer_on_ = true;
+        irq_on_ = true;
         return true;
     }
-    void timer_down() {
-        if (!timer_on_) return;
-        auto* h = timg();
-        timer_ll_enable_alarm(h, kTimerIdx, false);
-        timer_ll_enable_intr(h, TIMER_LL_EVENT_ALARM(kTimerIdx), false);
-        timer_ll_enable_counter(h, kTimerIdx, false);
-        timer_ll_clear_intr_status(h, TIMER_LL_EVENT_ALARM(kTimerIdx));
+    void irq_down() {
+        if (!irq_on_) return;
+        const uint32_t m = RMT_LL_EVENT_TX_DONE(tx_id_[count_ - 1]);
+        rmt_ll_enable_interrupt(&RMT, m, false);
+        rmt_ll_clear_interrupt_status(&RMT, m);
         if (intr_) { esp_intr_free(intr_); intr_ = nullptr; }
-        timer_on_ = false;
+        irq_on_ = false;
     }
 
     // Gives the pins and channels back; leaves the RMT block and count_ alone (begin() retries with another tick rate).
     void teardown() {
-        timer_down();
+        irq_down();
         if (!up_) return;
         for (int c = 0; c < kMaxCh; c++) {
             if (!used_[c]) continue;
@@ -299,6 +266,7 @@ private:
                 const int r = rx_id_[c];
                 rmt_ll_rx_set_channel_clock_div(&RMT, r, div);
                 rmt_ll_rx_set_mem_blocks(&RMT, r, 1);
+                rmt_ll_rx_enable_carrier_demodulation(&RMT, r, false);
                 rmt_ll_enable_interrupt(&RMT, RMT_LL_EVENT_RX_MASK(r) | RMT_LL_EVENT_RX_ERROR(r), false);
                 rmt_ll_clear_interrupt_status(&RMT, RMT_LL_EVENT_RX_MASK(r) | RMT_LL_EVENT_RX_ERROR(r));
                 rmt_ll_rx_set_filter_thres(&RMT, r, filter_ticks);
@@ -320,7 +288,7 @@ private:
             if (bidir_) listen(c);                                    // input path on once, it stays on (see drive())
         }
         tx_ready_ = true;
-        if (bidir_ && !timer_up()) return false;
+        if (bidir_ && !irq_up()) return false;
         return true;
     }
 
@@ -330,7 +298,7 @@ private:
     uint16_t tx_sig_[kMaxCh] = {}, rx_sig_[kMaxCh] = {};
     intr_handle_t intr_ = nullptr;
     AlarmFn fn_ = nullptr; void* arg_ = nullptr;
-    int count_ = 0; bool bidir_ = false, pullup_ = true, up_ = false, timer_on_ = false, tx_ready_ = false;
+    int count_ = 0; bool bidir_ = false, pullup_ = true, up_ = false, irq_on_ = false, tx_ready_ = false;
     uint32_t tick_hz_ = 80000000;
     const char* fail_step_ = ""; esp_err_t fail_err_ = ESP_OK;
 };

@@ -70,7 +70,13 @@ public:
                 else { proxy_.set(&i2c_bus_); if (d5611_.probe()) detected_ = MS5611_; }      // no chip id: a PROM with a good CRC
                 if (detected_ != NONE_) { proxy_.set(&i2c_bus_); addr_ = a; break; }
             }
-            if (detected_ == NONE_) { fail_ = "no BMP280/BMP388/MS5611 answered on I2C 0x76/0x77"; return false; }
+            if (detected_ == NONE_) {
+                const uint8_t st = d5611_.probeStage();                // the last MS5611 probe: 1 reset NACK, 2 PROM read failed, 3 PROM CRC bad
+                fail_ = st == 3 ? "MS5611 answered but its PROM CRC is bad (clone? noise?)"
+                      : st == 2 ? "MS5611 acked reset but the PROM read failed"
+                      : "no BMP280/BMP388/MS5611 answered on I2C 0x76/0x77 (NACK: check SDA/SCL pins, pull-ups, power, PS pin)";
+                return false;
+            }
         } else {
             uint8_t pins[4];
             if (pins_spi_set_) { for (int i = 0; i < 4; i++) pins[i] = pins_spi_[i]; } else hw_.getSPIBaroSensorPins(pins);
