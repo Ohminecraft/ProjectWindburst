@@ -8,6 +8,7 @@ import { tr } from '../i18n.js';
 import { api } from '../api.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
+const rpmHistory = Array.from({ length: 8 }, () => ({ last: null, staleAt: 0 }));
 function s(tag, attrs, ...kids) {
   const el = document.createElementNS(SVGNS, tag);
   for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
@@ -297,6 +298,25 @@ function slotSelect(i) {
   return sel;
 }
 
+// Keep the last RPM on screen across a brief telemetry gap. The firmware's 100 ms freshness limit is also used by flight
+// control, so the display gets a short grace period of its own and marks the held value amber. A longer loss still shows "–".
+function rpmReadout(i, enabled, state) {
+  const graceMs = 500;
+  const fresh = (mo) => mo.rpm_ok === undefined || ((mo.rpm_ok >> i) & 1) !== 0;
+  let el = null;
+  const render = (mo) => {
+    if (!enabled) return '–';
+    if (fresh(mo)) { state.last = String(mo.rpm[i]); state.staleAt = 0; if (el) el.dataset.level = ''; return state.last; }
+    if (state.last === null) return '–';
+    if (!state.staleAt) state.staleAt = performance.now();
+    const holding = performance.now() - state.staleAt < graceMs;
+    if (el) el.dataset.level = holding ? 'warn' : '';
+    return holding ? state.last : '–';
+  };
+  el = readout('motors', render);
+  return el;
+}
+
 function perMotor() {
   const body = h('tbody', { id: 'motor-rows' });
   const build = () => {
@@ -314,8 +334,8 @@ function perMotor() {
       return h('tr', {},
         h('th', { scope: 'row' }, `Motor ${i + 1}`),
         h('td', {}, readout('motors', (mo) => Math.round(mo.cmd[i] * 100) + ' %')),
-        // '–' while the rpm is stale (rpm_ok bit clear): a 0 there would read as "motor stopped"
-        h('td', {}, readout('motors', (mo) => (!(m.bidirectional || m.esc_sensor || m.protocol === 'DRONECAN') ? '–' : mo.rpm_ok === undefined || ((mo.rpm_ok >> i) & 1) ? String(mo.rpm[i]) : '–'))),
+        // Briefly hold the last RPM through a missed reply; after the display grace period, stale data is shown as "–".
+        h('td', {}, rpmReadout(i, m.bidirectional || m.esc_sensor || m.protocol === 'DRONECAN', rpmHistory[i])),
         h('td', {}, (() => {                       // the share of frames without a good reply: amber from 1 %, red from 10 % (100 %: the ESC does not answer)
           const el = readout('motors', (mo) => (m.bidirectional ? mo.err[i] + ' %' : '–'));
           el.dataset.motorErr = String(i);

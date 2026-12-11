@@ -38,7 +38,8 @@ Cách này không có ground station trên máy tính.
    - ELRS 3.x: Lua script → Other Devices → chọn receiver → giao thức serial = MAVLink.
    - ELRS 4.x: bỏ qua bước này, receiver tự đổi khi TX đổi Link Mode.
 3. Tắt receiver (Link Mode không đổi được khi đang nối), rồi đặt **Link Mode = MAVLink** ở menu chính của Lua script. Tỉ lệ telemetry tự thành 1:2 và không đổi được.
-4. Chọn packet rate theo bảng băng thông ở dưới.
+4. Để **Switch Mode = Hybrid hoặc 16ch/2 switch**; MAVLink không hỗ trợ Wide switch mode. ELRS 4.1 chờ nhận dữ liệu của tất cả kênh rồi mới gửi RC đến flight controller, nên hãy kiểm tra đầu ra các kênh trên tay phát đã được cấu hình và có giá trị.
+5. Chọn packet rate theo bảng băng thông ở dưới.
 
 ### Bước 2: nối dây
 Giống hệt receiver CRSF: hai dây vào UART của receiver (chân `rx_rx`, `rx_tx` ở tab Chân và cổng, nhóm "Receiver nối tiếp").

@@ -507,6 +507,32 @@ def test_motor_tab_and_test_sliders(gui):
     gui.wait(lambda: gui.setting("motors", "order")[0] == 3, what="order")
 
 
+def test_motor_rpm_holds_through_a_short_esc_telemetry_gap(gui):
+    pg = gui.connect().page
+    gui.tab("motors")
+    pg.check('[data-field="motors.bidirectional"]')
+    pg.click("#save")
+    pg.wait_for_selector("#save", state="hidden", timeout=12000)
+    pg.wait_for_function("document.getElementById('dshot-state').textContent.includes('DShot hai chiều: đang chạy')", timeout=8000)
+
+    pg.check("#props-off")
+    pg.evaluate("() => { const s = document.querySelector('[data-test=\"0\"]'); s.value = 20; s.dispatchEvent(new Event('input', { bubbles: true })); }")
+    rpm = pg.locator("#motor-rows tr").first.locator("td").nth(1).locator(".num")
+    gui.wait(lambda: float(gui.sim.state()["m0"]) > 0.1, what="motor-test command reaches the simulated motor")
+    gui.wait(lambda: rpm.inner_text().isdigit() and int(rpm.inner_text()) > 0, what="motor RPM from bidirectional DShot")
+
+    motor_seq = gui.hub.latest["motors"][0]
+    gui.sim.do("esc 1 0")
+    gui.wait(lambda: gui.hub.latest["motors"][0] > motor_seq and not (gui.hub.latest["motors"][1].get("rpm_ok", 0) & 1), timeout=3, what="firmware marks this motor's RPM stale")
+    gui.wait(lambda: rpm.get_attribute("data-level") == "warn", timeout=3, what="RPM marked stale during the display grace period")
+    assert rpm.inner_text().isdigit() and int(rpm.inner_text()) > 0, "a short reply gap keeps the last RPM on screen and marks it stale"
+    gui.wait(lambda: rpm.inner_text() == "–", timeout=3, what="RPM clears after the display grace period")
+    gui.wait(lambda: "ESC không trả lời: 1" in pg.inner_text("#dshot-state"), timeout=3, what="firmware detects the silent ESC")
+
+    pg.click("#test-stop")
+    gui.wait(lambda: float(gui.sim.state()["m0"]) == 0.0, what="stop motor test")
+
+
 def test_vibration_graph(gui):
     pg = gui.connect().page
     gui.tab("motors")

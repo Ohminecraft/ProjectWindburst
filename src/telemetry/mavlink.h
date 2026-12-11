@@ -14,7 +14,8 @@
 // mode sends (read, hal/rx/rx_mavlink.h): RC_CHANNELS_OVERRIDE (the sticks), RADIO_STATUS (its buffer: flow control). From 0.40 the
 // ground station's commands and the mission protocol, both ways (below; telemetry/mavlink_gcs.h).
 //
-//   frame:  0xFD len incompat compat seq sysid compid msgid(3, LE) payload(len) crc(2, LE)
+//   v2 frame: 0xFD len incompat compat seq sysid compid msgid(3, LE) payload(len) crc(2, LE)
+//   v1 frame: 0xFE len seq sysid compid msgid payload(len) crc(2, LE)
 //   crc:    CRC-16/MCRF4XX ("X.25" in MAVLink's words) over everything after 0xFD, then the message's CRC_EXTRA byte
 //   payload: the fields sorted by size (8, 4, 2, 1 byte types; arrays by their element), extension fields after them, little
 //            endian; trailing zero bytes are cut (at least one byte stays) - the receiver fills them in again
@@ -24,8 +25,8 @@
 // ============================================================================
 namespace mav {
 
-constexpr uint8_t kStx = 0xFD;
-constexpr size_t kHeaderLen = 10, kMaxPayload = 255, kMaxFrame = kHeaderLen + kMaxPayload + 2;
+constexpr uint8_t kStx = 0xFD, kStxV1 = 0xFE;
+constexpr size_t kHeaderLen = 10, kV1HeaderLen = 6, kMaxPayload = 255, kMaxFrame = kHeaderLen + kMaxPayload + 2;
 
 enum : uint32_t {
     MSG_HEARTBEAT = 0, MSG_SYS_STATUS = 1, MSG_GPS_RAW_INT = 24, MSG_ATTITUDE = 30, MSG_GLOBAL_POSITION_INT = 33,
@@ -194,31 +195,36 @@ inline size_t pack(Encoder& e, const RadioStatus& m, uint8_t* out) {
     return e.frame(MSG_RADIO_STATUS, p, out);
 }
 
-// ---- receiving: whole frames out of a byte stream (CRC checked, payload zero-filled to its full size again). The MAVLink receiver
+// ---- receiving: whole v1/v2 frames out of a byte stream (CRC checked, payload zero-filled to its full size again). The MAVLink receiver
 // (hal/rx/rx_mavlink.h) reads with it, the tests and the simulator read what the firmware sends. Like MAVLink's own mavlink_parse_char
 // it does not search a broken frame for another start byte: it waits for the next one.
 class Parser {
 public:
-    struct Frame { uint32_t msgid = 0; uint8_t seq = 0, sysid = 0, compid = 0, len = 0; uint8_t payload[kMaxPayload] = {}; };
+    struct Frame { uint32_t msgid = 0; uint8_t seq = 0, sysid = 0, compid = 0, len = 0; bool v2 = true; uint8_t payload[kMaxPayload] = {}; };
     // true when c completed a valid frame (in frame()); frames with a bad CRC or an unknown message are counted and dropped
     bool feed(uint8_t c) {
-        if (n_ == 0 && c != kStx) return false;
+        // A stale 0xFE before a real frame must not turn its 0xFD start into a bogus 253-byte v1 payload.
+        // None of the supported v1 messages has a payload that large.
+        if (n_ == 1 && buf_[0] == kStxV1 && (c == kStx || c == kStxV1)) { buf_[0] = c; return false; }
+        if (n_ == 0 && c != kStx && c != kStxV1) return false;
         buf_[n_++] = c;
         if (n_ < 2) return false;
-        const size_t want = kHeaderLen + buf_[1] + 2u;
+        const bool v2 = buf_[0] == kStx;
+        const size_t header = v2 ? kHeaderLen : kV1HeaderLen;
+        const size_t want = header + buf_[1] + 2u;
         if (n_ < want) return false;
         n_ = 0;
-        if (buf_[2] != 0) { bad_++; return false; }                          // (incompat flags: signing is not supported)
-        const uint32_t id = buf_[7] | ((uint32_t)buf_[8] << 8) | ((uint32_t)buf_[9] << 16);
+        if (v2 && buf_[2] != 0) { bad_++; return false; }                    // (incompat flags: signing is not supported)
+        const uint32_t id = v2 ? (uint32_t)(buf_[7] | ((uint32_t)buf_[8] << 8) | ((uint32_t)buf_[9] << 16)) : buf_[5];
         const uint8_t extra = crc_extra(id);
         if (!extra) { unknown_++; return false; }
         const uint8_t len = buf_[1];
         uint16_t crc = 0xFFFF;
-        for (size_t i = 1; i < kHeaderLen + len; i++) crc = crc_add(crc, buf_[i]);
+        for (size_t i = 1; i < header + len; i++) crc = crc_add(crc, buf_[i]);
         crc = crc_add(crc, extra);
-        if (buf_[kHeaderLen + len] != (crc & 0xFF) || buf_[kHeaderLen + len + 1] != (crc >> 8)) { bad_++; return false; }
-        f_ = Frame(); f_.msgid = id; f_.seq = buf_[4]; f_.sysid = buf_[5]; f_.compid = buf_[6]; f_.len = len;
-        memcpy(f_.payload, buf_ + kHeaderLen, len);
+        if (buf_[header + len] != (crc & 0xFF) || buf_[header + len + 1] != (crc >> 8)) { bad_++; return false; }
+        f_ = Frame(); f_.msgid = id; f_.seq = buf_[v2 ? 4 : 2]; f_.sysid = buf_[v2 ? 5 : 3]; f_.compid = buf_[v2 ? 6 : 4]; f_.len = len; f_.v2 = v2;
+        memcpy(f_.payload, buf_ + header, len);
         good_++;
         return true;
     }
@@ -234,14 +240,14 @@ private:
 
 // the two messages read, out of a parsed frame (false: the frame is another message)
 inline bool unpack(const Parser::Frame& f, RcChannelsOverride& m) {
-    if (f.msgid != MSG_RC_CHANNELS_OVERRIDE) return false;
+    if (f.msgid != MSG_RC_CHANNELS_OVERRIDE || f.len < 18) return false;
     for (int i = 0; i < 8; i++) m.chan[i] = Parser::get<uint16_t>(f, 2 * i);
     m.target_system = f.payload[16]; m.target_component = f.payload[17];
     for (int i = 8; i < 18; i++) m.chan[i] = Parser::get<uint16_t>(f, 18 + 2 * (i - 8));
     return true;
 }
 inline bool unpack(const Parser::Frame& f, RadioStatus& m) {
-    if (f.msgid != MSG_RADIO_STATUS) return false;
+    if (f.msgid != MSG_RADIO_STATUS || f.len < 9) return false;
     m.rxerrors = Parser::get<uint16_t>(f, 0); m.fixed = Parser::get<uint16_t>(f, 2);
     m.rssi = f.payload[4]; m.remrssi = f.payload[5]; m.txbuf = f.payload[6]; m.noise = f.payload[7]; m.remnoise = f.payload[8];
     return true;

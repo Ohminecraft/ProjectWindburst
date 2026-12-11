@@ -257,7 +257,14 @@ export function cmdButton(label, name, args, opts = {}) {
 // A value that follows a telemetry stream: readout('status', v => v.loop_us + ' µs')
 export function readout(stream, render, cls = 'num') {
   const el = h('span', { class: cls }, '–');
-  const up = (v) => { const t = render(v); if (t !== undefined && el.textContent !== t) decodeText(el, t, el.textContent === '–'); };      // (the first value comes in decoded: anim.js)
+  let hasValue = false;       // a stale/empty reading can return to the placeholder; it must not replay the first-value animation
+  const up = (v) => {
+    const t = render(v);
+    if (t === undefined || el.textContent === t) return;
+    const first = !hasValue && t !== '–' && t !== '';
+    decodeText(el, t, first); // only the first actual value is decoded; later telemetry updates render directly
+    if (t !== '–' && t !== '') hasValue = true;
+  };
   listen('stream:' + stream, up);
   if (store.streams[stream]) up(store.streams[stream]);
   return el;

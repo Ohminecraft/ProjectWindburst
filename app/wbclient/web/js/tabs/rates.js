@@ -65,7 +65,11 @@ function rateChart() {
   });
   cv.id = 'rate-chart';
   cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', tr('Đường cong rate của ba trục'));
-  cv.addEventListener('pointermove', (e) => { hover = e.offsetX; cv.paint(); });
+  cv.addEventListener('pointermove', (e) => {
+    const r = cv.getBoundingClientRect();
+    hover = (e.clientX - r.left) * cv.clientWidth / r.width;
+    cv.paint();
+  });
   cv.addEventListener('pointerleave', () => { hover = null; cv.paint(); });
   listen('settings:rates', () => cv.paint()); listen('settings:receiver', () => cv.paint()); listen('stream:rc', () => cv.paint());
   return h('div', { class: 'scope' }, h('div', { class: 'legend-row' },

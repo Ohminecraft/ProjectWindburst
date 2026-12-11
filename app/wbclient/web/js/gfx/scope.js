@@ -64,7 +64,10 @@ export function scope({ series, windowMs = 2000, unit = '', height = 220, minRan
       read.textContent = series.map((s, i) => `${s.name} ${last[i + 1].toFixed(1)}${unit}`).join(', ');
     } else read.textContent = tr('chưa có dữ liệu');
   }
-  cv.addEventListener('pointermove', (e) => { hoverX = e.offsetX; });
+  cv.addEventListener('pointermove', (e) => {
+    const r = cv.getBoundingClientRect();
+    hoverX = (e.clientX - r.left) * cv.clientWidth / r.width;
+  });
   cv.addEventListener('pointerleave', () => { hoverX = null; });
   let raf = 0, alive = true;
   const loop = () => { if (!alive) return; draw(); raf = requestAnimationFrame(loop); };

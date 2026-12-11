@@ -401,6 +401,8 @@ export const EN = {
     "up",
   "mất":
     "lost",
+  "Có sóng MAVLink, thiếu frame RC":
+    "MAVLink link is up, RC frames missing",
   "Chất lượng: ":
     "Quality: ",
   "Tốc độ khung: ":
@@ -2341,8 +2343,8 @@ export const EN = {
     "UART buffer overflows: ",
   "Lỗi đường truyền UART: ":
     "UART line errors: ",
-  "Tốc độ khung thấp hơn tốc độ gói của receiver (ELRS: 150, 250, 500 Hz…): \"Khung hỏng\" tăng = byte bị mất hoặc sai. \"Tràn bộ đệm\" tăng = firmware đọc UART không kịp. \"Lỗi đường truyền\" tăng = nhiễu trên dây, sai baud hoặc sai đảo mức. Cả ba bằng 0 mà tốc độ vẫn thấp = receiver gửi ít khung hơn (xem tốc độ gói ở tay phát).":
-    "Frame rate below the receiver's packet rate (ELRS: 150, 250, 500 Hz…): \"Bad frames\" rising = bytes lost or corrupted. \"Buffer overflows\" rising = the firmware read the UART too late. \"Line errors\" rising = noise on the wire, wrong baud rate or wrong inversion. All three at 0 and the rate still low = the receiver sends fewer frames (check the packet rate on the transmitter).",
+  "Tốc độ khung thấp hơn tốc độ gói của receiver (ELRS: 150, 250, 500 Hz…): \"Khung hỏng\" tăng = CRC sai hoặc frame bị lỗi. \"Tràn bộ đệm\" tăng = firmware đọc UART không kịp. \"Lỗi đường truyền\" tăng = nhiễu trên dây, sai baud hoặc sai đảo mức. Với MAVLink: Chất lượng > 0 nghĩa là đã nhận RADIO_STATUS; nếu tốc độ khung = 0 thì chưa nhận RC_CHANNELS_OVERRIDE. Hãy kiểm tra TX Link Mode = MAVLink, RX Serial Protocol = MAVLink (ELRS 4 tự đồng bộ), và Switch Mode = Hybrid hoặc 16ch/2 switch. ELRS 4.1 chỉ gửi RC sau khi đã nhận đủ dữ liệu cho tất cả kênh ít nhất một lần, nên hãy kiểm tra cấu hình đầu ra kênh trên tay phát. Nếu cả chất lượng lẫn các bộ đếm đều bằng 0 thì UART chưa nhận được frame MAVLink hợp lệ.":
+    "Frame rate below the receiver's packet rate (ELRS: 150, 250, 500 Hz…): rising \"Bad frames\" means a CRC failure or damaged frame. Rising \"Buffer overflows\" means the firmware did not read the UART in time. Rising \"Line errors\" means wire noise, wrong baud rate or wrong inversion. For MAVLink, Quality > 0 means RADIO_STATUS is arriving; a frame rate of 0 means RC_CHANNELS_OVERRIDE is missing. Check TX Link Mode = MAVLink, RX Serial Protocol = MAVLink (ELRS 4 syncs this automatically), and Switch Mode = Hybrid or 16ch/2-switch. ELRS 4.1 sends RC only after it has received data for every channel at least once, so check the transmitter's channel output configuration. If Quality and all counters are 0, the UART has not received a valid MAVLink frame.",
   "Dữ liệu từ firmware ngừng {s} giây nhưng firmware KHÔNG khởi động lại (chi tiết: tab Hệ thống, Nhật ký firmware)":
     "No data from the firmware for {s} s, but the firmware did NOT restart (details: System tab, firmware log)",
   "Chưa có số liệu.":

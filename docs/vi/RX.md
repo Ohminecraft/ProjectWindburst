@@ -24,7 +24,7 @@ rc.channels();  rc.linkOk(millis());  rc.rateHz();  rc.linkQuality();
 | IBUS (FlySky) | 115200 8N1 | `20 40, 14 × u16, checksum = 0xFFFF − tổng` | giá trị là µs |
 | Spektrum 2048 (`SPEKTRUM`: DSMX, DSM2 11 ms) | 115200 8N1 | 16 byte: `fades, system, 7 × u16 big-endian`; bit 14..11 = số kênh, 10..0 = giá trị; `FFFF` = ô trống | `988 + giá trị / 2` |
 | Spektrum 1024 (`SPEKTRUM1024`: DSM2 22 ms) | 115200 8N1 | như trên, bit 13..10 = số kênh, 9..0 = giá trị | `988 + giá trị` |
-| MAVLink (`MAVLINK`: **ExpressLRS** chế độ MAVLink, 0.39) | 460800 8N1 | MAVLink 2; `RC_CHANNELS_OVERRIDE` (id 70) mỗi 10 ms = 16 kênh; `RADIO_STATUS` (id 109) mỗi 10 ms | giá trị là µs; 0 hoặc 65535 = giữ kênh cũ |
+| MAVLink (`MAVLINK`: **ExpressLRS** chế độ MAVLink, 0.39) | 460800 8N1 | MAVLink 1 hoặc 2; `RC_CHANNELS_OVERRIDE` (id 70) mỗi 10 ms = tối đa 8 kênh ở v1, 16 ở v2; `RADIO_STATUS` (id 109) mỗi 10 ms | giá trị là µs; 0 hoặc 65535 = giữ kênh cũ |
 | PPM | chân `pins.ppm`, ngắt cạnh lên | thời gian giữa hai cạnh cùng loại = một kênh; khoảng > 2,7 ms = đồng bộ | là µs |
 | PWM | chân `pins.rx_pwm[0..7]`, ngắt hai cạnh | cạnh lên → cạnh xuống trên từng chân = một kênh | là µs |
 
@@ -38,7 +38,7 @@ Kênh bị kẹp trong 885..2115 µs. Thứ tự kênh mặc định AETR (roll,
 
 Lưu ý ELRS: receiver ELRS nói CRSF qua UART → chọn `CRSF`. Đặt ELRS ở chế độ MAVLink (Link Mode = MAVLink) → chọn `MAVLINK` (dưới).
 
-**MAVLink** (firmware 0.39, `rx_mavlink.h`, cách dùng: `docs/ELRS_MAVLINK.md`): như `rx/mavlink.c` của Betaflight. Khung tìm bằng byte đầu `0xFD` và CRC (`mav::Parser`, như `mavlink_parse_char`: khung hỏng bị bỏ, đợi byte đầu tiếp theo). `RC_CHANNELS_OVERRIDE`: kênh 1..16, giá trị 0 hoặc 65535 giữ kênh cũ ("bỏ qua trường này" của MAVLink), kênh chưa nhận = 1500; không kiểm `target_system`. `RADIO_STATUS`: LQ = `rssi` × 100 / 255 (ELRS gửi LQ × 2,55), RSSI = −`remrssi` dBm, `txbuf` = % bộ đệm còn trống của receiver. Mọi message khác (từ ground station) bị bỏ qua, không tính là lỗi. Mất sóng: ELRS ngừng gửi kênh → hết `rx_timeout_ms` thì failsafe. Telemetry MAVLink đi ngược ra chân TX của chính UART này khi `receiver.telemetry` bật (`docs/MAVLINK.md`).
+**MAVLink** (firmware 0.39, `rx_mavlink.h`, cách dùng: `docs/ELRS_MAVLINK.md`): khung bắt đầu bằng `0xFD` (MAVLink 2) hoặc `0xFE` (MAVLink 1), sau đó kiểm CRC. `RC_CHANNELS_OVERRIDE`: kênh 1..16, giá trị 0 hoặc 65535 giữ kênh cũ ("bỏ qua trường này" của MAVLink), kênh chưa nhận = 1500; không kiểm `target_system`. `RADIO_STATUS`: LQ = `rssi` × 100 / 255 (ELRS gửi LQ × 2,55), RSSI = −`remrssi` dBm, `txbuf` = % bộ đệm còn trống của receiver. Message khác từ ground station được xếp hàng cho dịch vụ MAVLink. Mất sóng: ELRS ngừng gửi kênh → hết `rx_timeout_ms` thì failsafe. Telemetry MAVLink đi ngược ra chân TX của chính UART này khi `receiver.telemetry` bật (`docs/MAVLINK.md`).
 
 **Spektrum** (satellite DSMX / DSM2, firmware 0.8): không có checksum → khung tìm từ khoảng lặng > 4 ms giữa các khung (một khung dài 1,4 ms), rồi đếm từng 16 byte (đọc dồn sau khi vòng lặp bị treo vẫn đúng). Hơn 7 kênh thì các khung thay phiên nhau mang kênh: decoder giữ giá trị cuối của từng kênh. Kênh 0..11 (như Betaflight), kênh chưa nhận = 1500. Thứ tự kênh của Spektrum là **TAER**: chọn TAER ở tab Receiver. **Chưa làm bind** (`spektrum_sat_bind` của Betaflight): bind satellite bằng receiver chính hoặc tay phát trước.
 

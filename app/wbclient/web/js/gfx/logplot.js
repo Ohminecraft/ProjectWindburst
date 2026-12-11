@@ -209,7 +209,10 @@ export function logPlot({ source }) {
   }
   {
     let dragging = false;
-    const at = (e) => seekX(e.clientX - ovCv.getBoundingClientRect().left, ovCv.clientWidth, span);
+    const at = (e) => {
+      const r = ovCv.getBoundingClientRect();
+      return seekX((e.clientX - r.left) * ovCv.clientWidth / r.width, ovCv.clientWidth, span);
+    };
     ovCv.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; dragging = true; ovCv.setPointerCapture(e.pointerId); const t = at(e); seek(t); if (!view) { view = windowAround(t, defaultWidth(), span); paint(); request(0); } });
     ovCv.addEventListener('pointermove', (e) => { if (dragging) seek(at(e)); });
     const done = () => { dragging = false; };
@@ -386,7 +389,10 @@ export function logPlot({ source }) {
 
   // ---- pointer
   function wire(cv) {
-    const xOf = (e) => e.clientX - cv.getBoundingClientRect().left;
+    const xOf = (e) => {
+      const r = cv.getBoundingClientRect();
+      return (e.clientX - r.left) * cv.clientWidth / r.width;
+    };
     cv.addEventListener('pointermove', (e) => {
       const x = Math.min(Math.max(xOf(e), PAD_L), PAD_L + plotW());
       if (brush) {

@@ -38,7 +38,8 @@ This method has no ground station on a computer.
    - ELRS 3.x: Lua script → Other Devices → select the receiver → serial protocol = MAVLink.
    - ELRS 4.x: skip this step, the receiver switches by itself when the TX changes Link Mode.
 3. Power off the receiver (Link Mode cannot be changed while connected), then set **Link Mode = MAVLink** in the Lua script's main menu. The telemetry ratio becomes 1:2 automatically and cannot be changed.
-4. Choose the packet rate from the bandwidth table below.
+4. Keep **Switch Mode = Hybrid or 16ch/2 switch**; Wide switch mode is not supported in MAVLink mode. ELRS 4.1 waits until it has received data for every channel before sending RC to the flight controller, so check that the transmitter's channel outputs are configured and moving.
+5. Choose the packet rate from the bandwidth table below.
 
 ### Step 2: wiring
 Exactly like a CRSF receiver: two wires to the receiver UART (pins `rx_rx`, `rx_tx` in the Pins and ports tab, group "Serial receiver").
